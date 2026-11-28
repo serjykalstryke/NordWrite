@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "library.h"
+#include "product_profile.h"
 #include "projects.h"
 #include "projectpanel.h"
 #include "workspace_controls.h"
@@ -218,7 +219,7 @@ public:
         header_ = addChild<WritingHeader>(window_, appearance_);
         logo_ = addChild<ui::IconImage>("/Applications/Nord Write.app/Contents/Resources/icon.svg", 72);
         logo_->setFallbackName("nord-write");
-        brand_ = label("Nord Write", 17, 600);
+        brand_ = label(product::name, 17, 600);
         navigation_ = button("Navigator", [this] { toggleNavigator(); });
         projectChoice_ = combo({}, "Current project", [this](int n) {
             if (n < 0 || static_cast<size_t>(n) >= allProjects_.size()) return;
@@ -1066,7 +1067,7 @@ private:
 
 int main(int argc, char** argv)
 {
-    bool appliance = false;
+    bool appliance = nordwrite::product::appliance;
     std::filesystem::path input;
     for (int i=1; i<argc; ++i) {
         const std::string arg(argv[i]);
@@ -1081,7 +1082,7 @@ int main(int argc, char** argv)
         app.setApplicationId("org.nordos.write");
         nordwrite::Library library;
         cutefish::ui::Window window;
-        window.setTitle("Nord Write"); window.setMinimumSize({620,480}); window.resize({1200,770});
+        window.setTitle(nordwrite::product::name); window.setMinimumSize({620,480}); window.resize({1200,770});
         auto editor = std::make_unique<nordwrite::Editor>(window,library,appliance);
         auto* workspace = editor.get();
         window.setContentView(std::move(editor)); window.show();
@@ -1090,6 +1091,6 @@ int main(int argc, char** argv)
         int result = app.run();
         return workspace->flush() ? result : 1;
     } catch (const std::exception& error) {
-        std::cerr << "Nord Write: " << error.what() << '\n'; return 1;
+        std::cerr << nordwrite::product::name << ": " << error.what() << '\n'; return 1;
     }
 }

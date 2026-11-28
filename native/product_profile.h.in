@@ -1,0 +1,8 @@
+#pragma once
+
+#cmakedefine01 NORD_WRITE_APPLIANCE_DEFAULT
+
+namespace nordwrite::product {
+inline constexpr char name[] = "@NORD_WRITE_PRODUCT_NAME@";
+inline constexpr bool appliance = NORD_WRITE_APPLIANCE_DEFAULT;
+}

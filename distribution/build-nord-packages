@@ -1,14 +1,35 @@
 #!/usr/bin/python3
 """Build independent native desktop and Nord Cloud Debian packages."""
 import os
+import argparse
+import json
+import re
+import runpy
 import plistlib
 from pathlib import Path
 import shutil
 import subprocess
 
 base = Path(__file__).resolve().parents[1]
-version = (base / "distribution/version").read_text().strip()
-staging = base / "package-staging"
+parser = argparse.ArgumentParser()
+parser.add_argument("--build-root", type=Path, default=base)
+parser.add_argument("--profile", type=Path,
+                    default=base / "profiles/desktop.json")
+parser.add_argument("--version")
+parser.add_argument("--layout", type=Path)
+args = parser.parse_args()
+
+work = args.build_root.resolve()
+profile = json.loads(args.profile.read_text())
+
+if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,64}", profile["product_name"]):
+    raise SystemExit("Invalid product name.")
+
+if not isinstance(profile["appliance_mode"], bool):
+    raise SystemExit("Invalid appliance mode.")
+
+version = args.version or (base / "distribution/version").read_text().strip()
+staging = work / "package-staging"
 if staging.exists():
     shutil.rmtree(staging)
 staging.mkdir()
@@ -37,7 +58,7 @@ def package(name, depends, description):
     return root
 
 
-runtime = base / "inputs/runtime"
+runtime = work / "inputs/runtime"
 if not (runtime / "flask").is_dir() or not (runtime / "argon2").is_dir():
     raise SystemExit("Stage the pinned Python runtime in inputs/runtime before building.")
 
@@ -54,7 +75,7 @@ copy_tree(base / app_relative / "Resources", payload / app_relative / "Resources
 copied(base / "system/platform/linux/nord-write-host.py", payload / "legacy-host.py")
 copied(base / "system/platform/linux/nord-write-legacy", service / "usr/bin/nord-write-legacy")
 
-sdk_package = base / "inputs/Cutefish-Toolkit-amd64.deb"
+sdk_package = work / "inputs/Cutefish-Toolkit-amd64.deb"
 sdk = staging / "toolkit"
 subprocess.run(["dpkg-deb", "-x", sdk_package, sdk], check=True)
 libraries = sdk / "usr/lib/x86_64-linux-gnu"
@@ -65,6 +86,9 @@ app = package("nord-write", f"python3, ca-certificates, libsqlite3-0, fonts-libe
 build = staging / "native-build"
 subprocess.run(["cmake", "-S", base / "native", "-B", build,
                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr",
+                f"-DNORD_WRITE_PRODUCT_NAME={profile['product_name']}",
+                "-DNORD_WRITE_APPLIANCE_DEFAULT=" +
+                ("ON" if profile["appliance_mode"] else "OFF"),
                 f"-DCutefishToolkit_DIR={libraries}/cmake/CutefishToolkit",
                 "-DCMAKE_INSTALL_RPATH=$ORIGIN/toolkit",
                 "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined"], check=True)
@@ -86,61 +110,12 @@ for relative in ("Info.plist", "MacOS/launch", "Resources/icon.svg"):
 copied(base / "distribution/nord-write.desktop", app / "usr/share/applications/org.nordos.write.desktop")
 copied(base / app_relative / "Resources/icon.svg", app / "usr/share/icons/hicolor/scalable/apps/org.nordos.write.svg")
 
-if os.environ.get("NORDOS_APPLIANCE_LAYOUT") == "1":
-    native_apps = Path("/ApplicationSpace/NordOS/Applications")
-    native_bundle = native_apps / "Nord Write.app"
-
-    # Actual application payload.
-    backend = app / native_bundle.relative_to("/")
-    backend.parent.mkdir(parents=True, exist_ok=True)
-
-    # Lightweight reference copied into each new user's home.
-    reference = app / "etc/skel/Applications/Nord Write.app/Contents"
-    copy_tree(bundle, reference)
-
-    shutil.move(str(bundle.parent), str(backend))
-
-    runtime = backend / "Contents/Runtime"
-    shutil.move(str(app / "usr/lib/nord-write"), str(runtime))
-
-    # Transitional compatibility paths.
-    (app / "usr/lib/nord-write").symlink_to(
-        "../../ApplicationSpace/NordOS/Applications/Nord Write.app/Contents/Runtime"
-    )
-    (app / "Applications/Nord Write.app").symlink_to(native_bundle)
-
-    for contents in (reference, backend / "Contents"):
-        manifest = contents / "Info.plist"
-        data = plistlib.loads(manifest.read_bytes())
-        data["TypewriterExecution"]["environment"] = "nordos"
-        data["NordOSPayload"] = str(native_bundle)
-        data["CFBundleShortVersionString"] = version
-        manifest.write_bytes(plistlib.dumps(data))
-
-    launcher = backend / "Contents/MacOS/launch"
-    launcher.write_text(
-        launcher.read_text().replace(
-            "/usr/lib/nord-write/editor",
-            '"/ApplicationSpace/NordOS/Applications/Nord Write.app/Contents/Runtime/editor"'
-        )
-    )
-
-    launcher = reference / "MacOS/launch"
-    launcher.write_text('#!/bin/sh\nif [ "$#" -eq 1 ]; then\n    case "$1" in\n        /*) exec /usr/local/bin/nord-user-api launch nord-write --document "$1";;\n    esac\nfi\nexec /usr/local/bin/nord-user-api launch nord-write "$@"\n')
-    launcher.chmod(0o755)
-
-    desktop_launcher = app / "usr/bin/nord-write"
-    desktop_launcher.unlink()
-    copied(launcher, desktop_launcher)
-
-    # Nord Cloud belongs to the native system services.
-    cloud_payload = service / "ApplicationSpace/NordOS/System/Services/NordCloud"
-    cloud_payload.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(service / "opt/nordos-cloud"), str(cloud_payload))
-    (service / "opt/nordos-cloud").symlink_to(
-        "/ApplicationSpace/NordOS/System/Services/NordCloud"
+if args.layout:
+    layout = runpy.run_path(str(args.layout.resolve()))
+    layout["apply_layout"](
+        app, service, bundle, version, copied, copy_tree, profile
     )
 
 for name in ("nordos-cloud", "nord-write"):
-    target = base / "inputs" / f"{name}_{version}_amd64.deb"
+    target = work / "inputs" / f"{name}_{version}_amd64.deb"
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(staging / name), str(target)], check=True)

@@ -1,6 +1,19 @@
 cmake_minimum_required(VERSION 3.16)
 project(NordWrite LANGUAGES CXX)
 
+set(NORD_WRITE_PRODUCT_NAME "Nord Write" CACHE STRING
+    "Product display name")
+
+option(NORD_WRITE_APPLIANCE_DEFAULT
+    "Start in appliance mode" OFF)
+
+configure_file(
+    product_profile.h.in
+    product_profile.h
+    @ONLY
+)
+
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -35,6 +48,11 @@ add_library(nord-write-appearance STATIC appearance.cpp)
 target_link_libraries(nord-write-appearance PUBLIC Cutefish::Toolkit)
 add_executable(nord-write-editor editor.cpp cloud_panel.cpp projectpanel.cpp versions.cpp appliance_files.cpp)
 add_dependencies(nord-write-editor nord-window-symbols)
+
+target_include_directories(
+    nord-write-editor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+)
+
 target_link_libraries(nord-write-editor PRIVATE nord-write-library nord-write-appearance)
 set_target_properties(nord-write-editor PROPERTIES OUTPUT_NAME editor)
 install(TARGETS nord-write-editor RUNTIME DESTINATION lib/nord-write)
