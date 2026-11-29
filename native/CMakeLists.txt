@@ -54,6 +54,13 @@ target_include_directories(
 )
 
 target_link_libraries(nord-write-editor PRIVATE nord-write-library nord-write-appearance)
+set(NORD_WRITE_USER_API_EXECUTABLE
+    "/usr/local/bin/nord-user-api"
+    CACHE FILEPATH "NordOS User API executable")
+
+target_compile_definitions(nord-write-editor PRIVATE
+    NORD_WRITE_USER_API_EXECUTABLE="${NORD_WRITE_USER_API_EXECUTABLE}")
+
 set_target_properties(nord-write-editor PROPERTIES OUTPUT_NAME editor)
 install(TARGETS nord-write-editor RUNTIME DESTINATION lib/nord-write)
 install(FILES sync.py cloud-schema.sql DESTINATION lib/nord-write)
@@ -62,6 +69,18 @@ install(FILES ${window_masks} DESTINATION lib/nord-write/window-symbols)
 option(NORD_WRITE_TESTS "Build native library regression tests" OFF)
 if(NORD_WRITE_TESTS)
     enable_testing()
+    add_executable(nord-write-visual-edit-test
+        tests/visual_edit_test.cpp)
+
+    add_test(NAME visual-edit
+        COMMAND nord-write-visual-edit-test)
+
+    add_executable(nord-write-format-test
+        tests/manuscript_format_test.cpp)
+
+    add_test(NAME manuscript-format
+        COMMAND nord-write-format-test)
+
     add_executable(nord-write-library-test tests/projects_test.cpp)
     target_link_libraries(nord-write-library-test PRIVATE nord-write-library)
     add_test(NAME writing-library COMMAND nord-write-library-test)

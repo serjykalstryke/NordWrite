@@ -16,3 +16,5 @@ __pycache__/
 /package-staging/
 /diagnostic/
 *.pyc
+
+/build-nord/

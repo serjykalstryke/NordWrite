@@ -76,16 +76,44 @@ int main() {
             first = projects.createWriting(project,"writings","One",poem).id;
             second = projects.createWriting(project,"writings","Two","Arrives first.").id;
             projects.moveWriting(second,-1);
-            projects.setViewStyle(first,{"Liberation Mono",28,1});
+
+            check(
+                projects.viewStyle(second).font == "Lora",
+                "Incorrect default manuscript font");
+
+            projects.setViewStyle(
+                second, {"Liberation Serif", 24, 2});
+
+            projects.setViewStyle(first,{"Liberation Mono",28,1,150,50});
             find(modules,"characters").visible = false;
             find(modules,"characters").title = "People";
             projects.configure(project,modules);
             check(library.load(character).body=="A character record","hiding removed data");
         }
+
+        // Simulate a library predating the migration.
+        sql(db,
+            "DELETE FROM nord_write_migrations "
+            "WHERE name='lora_default_v1';");
+
         {
             Library library;
             Projects projects(library);
             auto modules = projects.modules(project);
+
+            const auto migratedStyle =
+                projects.viewStyle(second);
+
+            check(
+                migratedStyle.font == "Lora" &&
+                migratedStyle.size == 24 &&
+                migratedStyle.alignment == 2,
+                "Default font migration failed");
+
+            // The previous font remains selectable.
+            projects.setViewStyle(
+                second, {"Liberation Serif", 24, 2});
+
             const auto savedProjects = projects.list();
 
             const auto saved = std::find_if(
@@ -112,6 +140,12 @@ int main() {
             check(original.body==poem,"poetic whitespace lost");
             auto style = projects.viewStyle(first);
             check(style.font=="Liberation Mono" && style.size==28 && style.alignment==1,"writing style lost");
+
+            check(style.lineSpacing == 150,
+                "line spacing not persisted");
+
+            check(style.paragraphSpacing == 50,
+                "paragraph spacing not persisted");
             library.checkpoint(first,original.generation);
             auto versions = library.versions(first);
             check(versions.size()==1,"snapshot missing");
@@ -135,6 +169,17 @@ int main() {
             check(hidden,"signed-out account recovery permitted");
             check(projects.writings(project,"writings").size()==1,"signed-out writing exposed");
         }
+
+        {
+            Library library;
+            Projects projects(library);
+
+            check(
+                projects.viewStyle(second).font ==
+                    "Liberation Serif",
+                "Font migration repeated unexpectedly");
+        }
+
         fs::remove_all(temp);
         std::cout << "Legacy library, presets, module retention, order, typography, whitespace, versions and account boundaries passed.\n";
     } catch (const std::exception& error) {

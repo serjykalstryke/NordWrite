@@ -322,6 +322,13 @@ struct ApplianceFiles::State {
 
     void refresh() {
         roots = locations();
+
+        if (exporting) {
+            std::erase_if(roots, [](const auto& root) {
+                return !root.device.has_value();
+            });
+        }
+
         rootIndex = 0;
         folder.clear();
         folderAvailable = false;

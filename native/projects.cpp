@@ -47,6 +47,24 @@ Projects::Projects(Library& library) : library_(library), db_(library.db_.get())
     Transaction tx(db_);
     execute(db_, "INSERT OR IGNORE INTO projects VALUES('inbox','My writing','Freeform')");
     if (modules("inbox").empty()) writeModules("inbox", preset("Freeform"));
+
+    execute(db_, R"SQL(
+        CREATE TABLE IF NOT EXISTS nord_write_migrations(
+            name TEXT PRIMARY KEY
+        );
+
+        UPDATE view_styles
+        SET font = 'Lora'
+        WHERE font = 'Liberation Serif'
+        AND NOT EXISTS (
+            SELECT 1 FROM nord_write_migrations
+            WHERE name = 'lora_default_v1'
+        );
+
+        INSERT OR IGNORE INTO nord_write_migrations
+        VALUES('lora_default_v1');
+    )SQL");
+
     tx.commit();
 }
 
@@ -246,21 +264,58 @@ void Projects::moveWriting(const std::string& draft, int delta) {
 }
 
 ViewStyle Projects::viewStyle(const std::string& draft) const {
-    Statement q(db_, R"SQL(SELECT font,size,alignment FROM view_styles s JOIN visible_drafts d
-                           ON s.draft=d.id WHERE d.id=?)SQL");
+    Statement q(db_, R"SQL(
+        SELECT s.font, s.size, s.alignment,
+               coalesce(t.line_spacing, 135),
+               coalesce(t.paragraph_spacing, 0)
+        FROM view_styles s
+        JOIN visible_drafts d ON s.draft=d.id
+        LEFT JOIN view_typography t ON t.draft=d.id
+        WHERE d.id=?
+    )SQL");
     q.bind(1,draft);
     if (!q.next()) return {};
-    return {q.text(0),static_cast<int>(q.number(1)),static_cast<int>(q.number(2))};
+    return {
+        q.text(0),
+        static_cast<int>(q.number(1)),
+        static_cast<int>(q.number(2)),
+        static_cast<int>(q.number(3)),
+        static_cast<int>(q.number(4))
+    };
 }
 
 void Projects::setViewStyle(const std::string& draft, const ViewStyle& style) {
-    if (style.size < 8 || style.size > 96 || style.alignment < 0 || style.alignment > 2)
+    if (style.size < 8 || style.size > 96 ||
+        style.alignment < 0 || style.alignment > 2 ||
+        style.lineSpacing < 100 ||
+        style.lineSpacing > 300 ||
+        style.paragraphSpacing < 0 ||
+        style.paragraphSpacing > 200)
         throw std::runtime_error("Unsupported writing view setting.");
     Transaction tx(db_);
     locate(draft);
     Statement q(db_, R"SQL(INSERT INTO view_styles VALUES(?,?,?,?) ON CONFLICT(draft)
         DO UPDATE SET font=excluded.font,size=excluded.size,alignment=excluded.alignment)SQL");
-    q.bind(1,draft); q.bind(2,style.font); q.bind(3,style.size); q.bind(4,style.alignment); q.next();
+    q.bind(1,draft);
+    q.bind(2,style.font);
+    q.bind(3,style.size);
+    q.bind(4,style.alignment);
+    q.next();
+
+    Statement typography(db_, R"SQL(
+        INSERT INTO view_typography
+            (draft,line_spacing,paragraph_spacing)
+        VALUES(?,?,?)
+        ON CONFLICT(draft) DO UPDATE SET
+            line_spacing=excluded.line_spacing,
+            paragraph_spacing=excluded.paragraph_spacing
+    )SQL");
+
+    typography.bind(1,draft);
+    typography.bind(2,style.lineSpacing);
+    typography.bind(3,style.paragraphSpacing);
+    typography.next();
+
     tx.commit();
 }
 } // namespace nordwrite

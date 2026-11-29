@@ -105,6 +105,18 @@ private = app / "usr/lib/nord-write/toolkit"
 private.mkdir(parents=True)
 for library in ("libnord-toolkit.so.1", "libnord-toolkit-base.so.1"):
     copied(libraries / library, private / library)
+
+# Bundle the Toolkit's native typography assets.
+copy_tree(
+    sdk / "usr/share/fonts/truetype/nord-lora",
+    private / "nord-fonts"
+)
+
+copy_tree(
+    sdk / "usr/share/doc/nord-toolkit-sdk/lora",
+    app / "usr/share/doc/nord-write/lora"
+)
+
 copied(sdk / "usr/share/doc/nord-toolkit-sdk/copyright",
        app / "usr/share/doc/nord-write/copyright-nord-toolkit")
 copied(base / "docs/SOFTGLASS.md", app / "usr/share/doc/nord-write/softglass.md")

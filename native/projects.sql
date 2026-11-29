@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS view_styles (
     draft TEXT PRIMARY KEY REFERENCES drafts(id) ON DELETE CASCADE,
     font TEXT NOT NULL, size INTEGER NOT NULL, alignment INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS view_typography (
+    draft TEXT PRIMARY KEY
+        REFERENCES drafts(id) ON DELETE CASCADE,
+    line_spacing INTEGER NOT NULL DEFAULT 135,
+    paragraph_spacing INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS draft_versions (
     number INTEGER PRIMARY KEY,
     draft TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,

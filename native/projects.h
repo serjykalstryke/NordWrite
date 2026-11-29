@@ -16,7 +16,13 @@ struct Project {
 };
 struct Module { std::string key, title; bool visible; };
 struct WritingPlace { std::string project, module; };
-struct ViewStyle { std::string font = "Liberation Serif"; int size = 22; int alignment = 0; };
+struct ViewStyle {
+    std::string font = "Lora";
+    int size = 22;
+    int alignment = 0;
+    int lineSpacing = 135;
+    int paragraphSpacing = 0;
+};
 
 class Projects {
 public:

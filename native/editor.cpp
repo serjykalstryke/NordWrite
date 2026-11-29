@@ -6,6 +6,12 @@
 #include "projectpanel.h"
 #include "workspace_controls.h"
 #include "emphasis.h"
+#include "manuscript_format.h"
+#include "visual_edit.h"
+#include "visual_style.h"
+#include "paragraph_format.h"
+#include "list_edit.h"
+#include <cstdlib>
 #include "versions.h"
 #include "ui/split_view.h"
 #include "ui/sidebar.h"
@@ -16,6 +22,8 @@
 #include "ui/softglass_palette.h"
 #include "base/event_loop.h"
 #include "appliance_files.h"
+#include <ui/paper_surface.h>
+#include "local_export.h"
 #include <cmath>
 #include <string_view>
 #include "base/settings.h"
@@ -141,8 +149,83 @@ size_t wordCount(const std::string& body)
 
 class Manuscript : public ui::TextArea {
 public:
+    bool visualEditingEnabled = false;
+
+    std::optional<InlineStyle> typingStyle;
+    size_t typingCaret = 0;
+
+    void resetTypingStyle()
+    {
+        typingStyle.reset();
+    }
+
+    bool pendingTypingStyle() const
+    {
+        return typingStyle.has_value() &&
+               !hasSelection() &&
+               cursorPosition() == typingCaret;
+    }
+
+    void enableVisualEditing()
+    {
+        visualEditingEnabled = true;
+
+        setEditHandler(
+            [this](std::string_view source,
+               size_t start,
+               size_t end,
+               std::string_view value)
+                -> std::optional<EditPlan>
+            {
+                const bool pending =
+                    typingStyle &&
+                    start == end &&
+                    start == typingCaret;
+
+                std::optional<VisualEditPlan> plan;
+
+                if (start == end &&
+                    value == "\n" &&
+                    caretInsideList(source, start)) {
+
+                    plan = planListReturn(
+                        source, start);
+                } else {
+                    plan = planStyledInput(
+                        source, start, end, value,
+                        pending
+                            ? typingStyle
+                            : std::optional<InlineStyle>{});
+                }
+
+                if (!plan)
+                    return {};
+
+                if (pending)
+                    typingCaret = plan->cursor;
+                else
+                    resetTypingStyle();
+
+                return EditPlan{
+                    std::move(plan->source),
+                    plan->cursor
+                };
+            });
+
+        setProjectionMode(
+            ProjectionMode::ConcealAllEditable);
+    }
+
     void insert(const std::string& text)
     {
+        if (visualEditingEnabled) {
+            const auto [begin, end] =
+                selectionRange();
+
+            replaceSourceRange(begin, end, text);
+            return;
+        }
+
         ui::TextInputEvent event;
         event.commit = text;
         textInput(event);
@@ -150,22 +233,94 @@ public:
 
     std::pair<size_t,size_t> selectionRange() const
     {
-        const size_t cursor=cursorPosition();
-        if (!hasSelection()) return {cursor,cursor};
-        const auto input=textInputState();
-        const size_t anchor=cursor-input.cursor+input.anchor;
-        return std::minmax(cursor,anchor);
+        return ui::TextArea::selectionRange();
     }
 
     bool marked(size_t width) const
     {
-        const auto [begin,end]=selectionRange();
-        return surroundingMark(text(),begin,end,width).has_value();
+        const auto [begin, end] =
+            selectionRange();
+
+        if (visualEditingEnabled) {
+            if (pendingTypingStyle())
+                return inlineStyleEnabled(
+                    *typingStyle, width);
+
+            return selectionHasStyle(
+                text(), begin, end, width);
+        }
+
+        return surroundingMark(
+            text(), begin, end, width).has_value();
     }
 
     void wrap(const std::string& mark)
     {
+        toggleInlineStyle(mark.size());
+    }
+
+    void toggleInlineStyle(size_t kind)
+    {
+        if (kind < 1 || kind > 6)
+            return;
+        if (visualEditingEnabled) {
+            if (isReadOnly())
+                return;
+
+            const auto [begin, end] =
+                selectionRange();
+
+            if (begin == end) {
+                InlineStyle style =
+                    pendingTypingStyle()
+                        ? *typingStyle
+                        : styleAtCaret(text(), begin);
+
+                setInlineStyle(
+                    style, kind,
+                    !inlineStyleEnabled(style, kind));
+
+                typingStyle = style;
+                typingCaret = begin;
+
+                setFocus();
+
+                if (onCaretChanged)
+                    onCaretChanged();
+
+                return;
+            }
+
+            resetTypingStyle();
+
+            auto plan = planStyledSelection(
+                text(), begin, end, kind);
+
+            if (!plan) {
+                if (onEditRejected)
+                    onEditRejected();
+
+                return;
+            }
+
+            replaceSourceRange(
+                0, text().size(), plan->source);
+
+            select(plan->start, plan->end);
+
+            setFocus();
+
+            if (onCaretChanged)
+                onCaretChanged();
+
+            return;
+        }
+
         const auto [begin,end]=selectionRange();
+        if (kind > 2)
+            return;
+
+        const std::string mark(kind, '*');
         const auto enclosing=surroundingMark(text(),begin,end,mark.size());
         if (enclosing) {
             // Remove just this style. Keep both the text and nested emphasis intact.
@@ -183,16 +338,37 @@ public:
 
     std::function<void()> onCaretChanged;
     bool keyPress(const ui::KeyEvent& e) override {
-        bool used=ui::TextArea::keyPress(e); if (onCaretChanged) onCaretChanged(); return used;
+        bool used = ui::TextArea::keyPress(e);
+
+        if (typingStyle && !pendingTypingStyle())
+            resetTypingStyle();
+
+        if (onCaretChanged)
+            onCaretChanged();
+
+        return used;
     }
     void pointerPress(const ui::PointerEvent& e) override {
-        ui::TextArea::pointerPress(e); if (onCaretChanged) onCaretChanged();
+        resetTypingStyle();
+
+        ui::TextArea::pointerPress(e);
+
+        if (onCaretChanged)
+            onCaretChanged();
     }
     void pointerRelease(const ui::PointerEvent& e) override {
         ui::TextArea::pointerRelease(e); if (onCaretChanged) onCaretChanged();
     }
     void eraseSelection()
     {
+        if (visualEditingEnabled) {
+            const auto [begin, end] =
+                selectionRange();
+
+            replaceSourceRange(begin, end, {});
+            return;
+        }
+
         if (hasSelection()) {
             ui::KeyEvent event{};
             event.key = ui::key::BackSpace;
@@ -306,6 +482,41 @@ private:
 // This tree uses native navigation items without
 // painting a second housing over the first.
 
+class WorkspaceScrollView final : public ui::ScrollView {
+public:
+    void restorePosition(double y)
+    {
+        pending_ = std::isfinite(y)
+            ? std::max(0., y) : 0.;
+
+        requestLayout();
+    }
+
+    double rememberedPosition() const
+    {
+        return pending_.value_or(scrollPosition().y);
+    }
+
+protected:
+    void layout() override
+    {
+        ui::ScrollView::layout();
+
+        if (pending_ &&
+            geometry().width > 0 &&
+            geometry().height > 0) {
+
+            const double position = *pending_;
+            pending_.reset();
+
+            setScrollPosition({0., position});
+        }
+    }
+
+private:
+    std::optional<double> pending_;
+};
+
 class NavigationTree final : public ui::Sidebar {
 protected:
     void paint(ui::Painter&) override {}
@@ -340,7 +551,10 @@ public:
     Editor(ui::Window& window, Library& library, bool appliance)
         : window_(window), library_(library), projects_(library), appliance_(appliance), appearance_(window),
           preferences_((library.path().parent_path() / "workspace.ini").string()), chooser_(&window),
-          applianceFiles_(window, appearance_), confirm_(&window, "Delete writing?"), projectPanel_(window, appearance_, projects_,
+          applianceFiles_(window, appearance_),
+          localExport_(window, appearance_,
+              NORD_WRITE_USER_API_EXECUTABLE),
+          confirm_(&window, "Delete writing?"), projectPanel_(window, appearance_, projects_,
             [this] { return flush(); }, [this](const WritingPlace& place) { switchPlace(place); }),
           versions_(window,appearance_,library,[this] { return flush(); },[this] { refresh(); }),
           cloud_(window, appearance_, library.path(), [this] { return flush(); },
@@ -366,38 +580,184 @@ public:
 
         undo_ = button("Undo", [this] { body_->undo(); body_->setFocus(); });
         redo_ = button("Redo", [this] { body_->redo(); body_->setFocus(); });
-        style_ = combo({"Paragraph", "Heading", "Subheading", "List item", "Quote"}, "Markdown paragraph style",
-                       [this](int i) { lineStyle(i); });
-        font_ = combo({"Liberation Serif", "Liberation Sans", "Liberation Mono", "DejaVu Serif"}, "Writing view font",
+        paragraphButton_ = button(
+            "Normal paragraph", [this] {
+                applyParagraphStyle(
+                    BlockKind::Paragraph);
+            });
+
+        headingButton_ = button(
+            "Heading 1", [this] {
+                applyParagraphStyle(
+                    BlockKind::Heading);
+            });
+
+        subheadingButton_ = button(
+            "Heading 2", [this] {
+                applyParagraphStyle(
+                    BlockKind::Subheading);
+            });
+
+        quoteButton_ = button(
+            "Block quotation", [this] {
+                applyParagraphStyle(
+                    BlockKind::Quote);
+            });
+
+        bulletButton_ = button(
+            "Bulleted list", [this] {
+                applyParagraphStyle(
+                    BlockKind::ListItem);
+            });
+
+        numberedButton_ = button(
+            "Numbered list", [this] {
+                applyParagraphStyle(
+                    BlockKind::OrderedListItem);
+            });
+
+        for (auto* control : {
+                paragraphButton_,
+                headingButton_,
+                subheadingButton_,
+                quoteButton_,
+                bulletButton_,
+                numberedButton_
+            }) {
+            control->setSymbolOnly(true);
+        }
+        font_ = combo({"Lora", "Liberation Serif", "Liberation Sans", "Liberation Mono", "DejaVu Serif"}, "Writing view font",
                       [this](int) { applyViewStyle(); });
         size_ = combo({"14","16","18","20","22","24","28","32"}, "Writing view font size",
                       [this](int) { applyViewStyle(); });
         bold_ = button("Bold", [this] { body_->wrap("**"); });
         italic_ = button("Italic", [this] { body_->wrap("*"); });
+
+        underline_ = button("Underline", [this] {
+            body_->toggleInlineStyle(UnderlineStyle);
+        });
+
+        strike_ = button("Strikethrough", [this] {
+            body_->toggleInlineStyle(StrikethroughStyle);
+        });
+
+        underline_->setToolTip("Underline (Ctrl+U)");
+        strike_->setToolTip("Strikethrough (Ctrl+Shift+X)");
+
+        superscript_ = button("Superscript", [this] {
+            body_->toggleInlineStyle(
+                SuperscriptStyle);
+        });
+
+        subscript_ = button("Subscript", [this] {
+            body_->toggleInlineStyle(
+                SubscriptStyle);
+        });
         align_ = combo({"Left", "Center", "Right"}, "Writing view alignment", [this](int) { applyViewStyle(); });
+        lineSpacing_ = combo(
+            {"Line 100%", "Line 115%", "Line 135%",
+             "Line 150%", "Line 175%", "Line 200%"},
+            "Line spacing",
+            [this](int) { applyViewStyle(); });
+
+        paragraphSpacing_ = combo(
+            {"Gap 0%", "Gap 25%", "Gap 50%", "Gap 100%"},
+            "Paragraph spacing",
+            [this](int) { applyViewStyle(); });
+
         indent_ = button("Indent", [this] { body_->prefixLine("    "); });
         outdent_ = button("Outdent", [this] { outdent(); });
         find_ = button("Find / Replace", [this] { openFind(); });
         history_ = button("Versions", [this] { if (flush() && !current_.id.empty()) versions_.show(current_.id); });
         previewButton_ = button("Read", [this] { toggleRead(); });
-        for (auto* key : {undo_,redo_,bold_,italic_,indent_,outdent_}) key->setSymbolOnly(true);
-        for (auto* control : {style_, font_, size_, align_}) control->setName(control == style_ ? "Style" :
-            control == font_ ? "Font" : control == size_ ? "Size" : "Alignment");
+        for (auto* key : {undo_,redo_,bold_,italic_,underline_,strike_,
+            superscript_,subscript_,indent_,outdent_}) key->setSymbolOnly(true);
+        for (auto* control : {font_, size_, align_})
+            control->setName(
+                control == font_ ? "Font" :
+                control == size_ ? "Size" :
+                "Alignment");
 
         title_ = addChild<ui::TextField>();
         title_->setPlaceholder("Untitled writing");
         title_->setFrameVisible(false);
-        title_->setFontFamily("Liberation Serif");
+        title_->setCaretWidth(2.);
+        title_->setFontFamily("Lora");
         title_->setFontSize(32);
         title_->setFontWeight(600);
-        title_->setTextMargins(0, 0);
+        title_->setTextMargins(4., 4.);
         title_->onTextChanged = [this] { changed(); };
         title_->onAccepted = [this] { body_->setFocus(); };
         body_ = addChild<Manuscript>();
+
+        body_->setStyleProvider(
+            [](std::string_view text) {
+                std::vector<ui::TextArea::StyleSpan> styles;
+
+                for (const auto& run :
+                     parseManuscript(text)) {
+
+                    if (run.marker) {
+                        // Keep list markers visible for now.
+                        if (!(run.blockMarker &&
+                              isListBlock(run.block))) {
+                            styles.push_back({
+                                run.start,
+                                run.end,
+                                0,
+                                false,
+                                true
+                            });
+                        }
+
+                        continue;
+                    }
+
+                    if (run.bold ||
+                        run.italic ||
+                        run.underline ||
+                        run.strikethrough ||
+                        run.script != 0) {
+                        styles.push_back({
+                            run.start,
+                            run.end,
+                            blockFontWeight(
+                                run.block, run.bold),
+                            run.italic,
+                            false,
+                            blockFontScale(run.block) *
+                                scriptSizeMultiplier(
+                                    run.script),
+                            run.underline,
+                            run.strikethrough,
+                            scriptBaselineShift(
+                                run.script)
+                        });
+                    }
+                }
+
+                return styles;
+            });
         body_->setName("Manuscript");
-        body_->setFont("Liberation Serif", 22, 400);
+
+        const char* visual =
+            std::getenv("NORD_WRITE_VISUAL_EDIT");
+
+        if (visual &&
+            std::string_view(visual) == "1") {
+
+            body_->enableVisualEditing();
+
+            body_->onEditRejected = [this] {
+                message(
+                    "This formatting edit is not yet supported.");
+            };
+        }
+        body_->setFont("Lora", 22, 400);
         body_->setFrameVisible(false);
-        body_->setPadding({});
+        body_->setLineHeightMultiplier(1.35);
+        body_->setCaretWidth(1.8);
+        body_->setPadding({4., 4., 4., 4.});
         body_->setPersistentSelection(true);
         body_->setWrapMode(ui::TextArea::WrapMode::Wrap);
         body_->setPlaceholder("Start writing…");
@@ -423,7 +783,7 @@ public:
 
         emptyNew_ = button("New writing", [this] { newDraft(); });
         section_ = label("", 28, 600);
-        section_->setFontFamily("Liberation Serif");
+        section_->setFontFamily("Lora");
         path_ = addChild<WorkField>(appearance_);
         path_->setPlaceholder("Full path to file");
         path_->onAccepted = [this] { submitFile(); };
@@ -451,7 +811,17 @@ public:
             reloadPlace(current_.id);
         }
         page(Page::Write);
-        window_.onCloseRequested = [this] { if (flush()) ui::Application::instance()->quit(); };
+        window_.onCloseRequested = [this] {
+            if (localExport_.isBusy()) {
+                message("A document access request is pending.");
+                return;
+            }
+
+            if (flush()) {
+                remember();
+                ui::Application::instance()->quit();
+            }
+        };
     }
 
     void start(const fs::path& input)
@@ -580,7 +950,7 @@ private:
         adopt(sidebar_, filter_, fill);
 
         treeScroll_ =
-            sidebar_->addChild<ui::ScrollView>();
+            sidebar_->addChild<WorkspaceScrollView>();
 
         treeScroll_->setElastic(false);
 
@@ -668,9 +1038,20 @@ private:
         };
 
         document_->onPaint = [this](ui::Painter& p) {
-            p.fillRect(
+            ui::PaperStyle paper;
+
+            paper.stock = ui::PaperStock::Manuscript;
+            paper.color = appearance_.paper();
+            paper.texture = 1.;
+            paper.cornerRadius = 0.;
+            paper.thickness = 0.;
+            paper.shadow = false;
+            paper.edge = false;
+
+            ui::paintPaperSurface(
+                p,
                 document_->localRect(),
-                appearance_.paper());
+                paper);
 
             if (page_ == Page::Write &&
                 !current_.id.empty()) {
@@ -693,7 +1074,7 @@ private:
             return result;
         };
 
-        auto item = [&](ui::Row* parent,
+        auto item = [&](auto* parent,
                         ui::View* view,
                         double width)
         {
@@ -707,26 +1088,48 @@ private:
             ui::FloatingAnchor::TopRight,
             "Format");
 
-        auto* formatting = formatting_->expandedContent();
+        formatting_->enableAdaptiveContent(320., 420.);
 
-        auto* edits = row(formatting);
+        auto* edits = formatting_->addControlGroup();
 
         item(edits, undo_, 34.);
         item(edits, redo_, 34.);
-        item(edits, bold_, 34.);
-        item(edits, italic_, 34.);
-        item(edits, indent_, 34.);
-        item(edits, outdent_, 34.);
 
-        auto* typography = row(formatting);
+        auto* characters =
+            formatting_->addControlGroup();
+
+        item(characters, bold_, 34.);
+        item(characters, italic_, 34.);
+        item(characters, underline_, 34.);
+        item(characters, strike_, 34.);
+        item(characters, superscript_, 34.);
+        item(characters, subscript_, 34.);
+
+        auto* typography = formatting_->addControlGroup();
 
         item(typography, font_, 155.);
         item(typography, size_, 68.);
 
-        auto* paragraph = row(formatting);
+        auto* paragraph = formatting_->addControlGroup();
 
-        item(paragraph, style_, 130.);
-        item(paragraph, align_, 93.);
+        item(paragraph, paragraphButton_, 34.);
+        item(paragraph, headingButton_, 34.);
+        item(paragraph, subheadingButton_, 34.);
+        item(paragraph, quoteButton_, 34.);
+        item(paragraph, bulletButton_, 34.);
+        item(paragraph, numberedButton_, 34.);
+
+        auto* alignment =
+            formatting_->addControlGroup();
+
+        item(alignment, align_, 93.);
+        item(alignment, outdent_, 34.);
+        item(alignment, indent_, 34.);
+
+        auto* rhythm = formatting_->addControlGroup();
+
+        item(rhythm, lineSpacing_, 116.);
+        item(rhythm, paragraphSpacing_, 107.);
 
         formatting_->setCollapsed(true);
 
@@ -736,8 +1139,11 @@ private:
             ui::FloatingAnchor::TopRight,
             "Document");
 
+        documentTools_->enableAdaptiveContent(
+            280., 420.);
+
         auto* documentTools =
-            documentTools_->expandedContent();
+            documentTools_->addControlGroup();
 
         adopt(documentTools, find_, fill);
         adopt(documentTools, previewButton_, fill);
@@ -755,8 +1161,11 @@ private:
             ui::FloatingAnchor::TopRight,
             "Workspace");
 
+        workspaceTools_->enableAdaptiveContent(
+            280., 420.);
+
         auto* workspace =
-            workspaceTools_->expandedContent();
+            workspaceTools_->addControlGroup();
 
         adopt(workspace, cloudButton_, fill);
         adopt(workspace, focus_, fill);
@@ -886,9 +1295,32 @@ private:
         location_->setColor(
             appearance_.onNavigation());
 
-        body_->setSelectionColors(
-            ui::Theme::current().highlight,
-            ui::Theme::current().highlightedText);
+        const auto& theme = ui::Theme::current();
+
+        const auto pigments = ui::softGlassColors(
+            theme.palette.value_or(
+                ui::SoftGlassPalette::Boreal),
+            theme.darkMode);
+
+        const auto ink = appearance_.paperInk();
+
+        const auto highlighter =
+            pigments.emission.withAlpha(
+                theme.darkMode ? .26 : .40);
+
+        if (theme.reduceTransparency) {
+            body_->setSelectionColors(
+                theme.highlight, theme.highlightedText);
+
+            title_->setSelectionColors(
+                theme.highlight, theme.highlightedText);
+        } else {
+            body_->setSelectionColors(
+                highlighter, ink);
+
+            title_->setSelectionColors(
+                highlighter, ink);
+        }
 
         refreshProjectSelector();
 
@@ -908,9 +1340,59 @@ private:
         const size_t words = wordCount(body_->text());
         count_->setText(std::to_string(words) + (words == 1 ? " word" : " words"));
     }
+    void updateParagraphControls()
+    {
+        std::optional<BlockKind> kind;
+
+        if (!current_.id.empty()) {
+            const auto [start, end] =
+                body_->selectionRange();
+
+            kind = selectedParagraphKind(
+                body_->text(), start, end);
+        }
+
+        paragraphButton_->setSelected(
+            kind == BlockKind::Paragraph);
+
+        headingButton_->setSelected(
+            kind == BlockKind::Heading);
+
+        subheadingButton_->setSelected(
+            kind == BlockKind::Subheading);
+
+        quoteButton_->setSelected(
+            kind == BlockKind::Quote);
+
+        bulletButton_->setSelected(
+            kind == BlockKind::ListItem);
+
+        numberedButton_->setSelected(
+            kind == BlockKind::OrderedListItem);
+    }
+
     void updateEmphasis() {
         if (loading_ || current_.id.empty()) return;
-        bold_->setSelected(body_->marked(2)); italic_->setSelected(body_->marked(1));
+        updateParagraphControls();
+
+        bold_->setSelected(body_->marked(2));
+        italic_->setSelected(body_->marked(1));
+
+        underline_->setSelected(
+            body_->visualEditingEnabled &&
+            body_->marked(UnderlineStyle));
+
+        strike_->setSelected(
+            body_->visualEditingEnabled &&
+            body_->marked(StrikethroughStyle));
+
+        superscript_->setSelected(
+            body_->visualEditingEnabled &&
+            body_->marked(SuperscriptStyle));
+
+        subscript_->setSelected(
+            body_->visualEditingEnabled &&
+            body_->marked(SubscriptStyle));
     }
     void changed() {
         if (loading_ || current_.id.empty()) return;
@@ -925,6 +1407,8 @@ private:
         const bool different = switching || draft.body != body_->text() || draft.title != title_->text();
         current_ = std::move(draft);
         if (different) {
+            body_->resetTypingStyle();
+
             const size_t cursor = switching ? 0 : body_->cursorPosition();
             loading_ = true;
             // Widget setText leaves undo intact if the string is unchanged.
@@ -944,7 +1428,15 @@ private:
             message("");
         }
         if (reading_) buildPreview();
-        if (current_.id.empty()) { bold_->setSelected(false); italic_->setSelected(false); }
+        if (current_.id.empty()) {
+            bold_->setSelected(false);
+            italic_->setSelected(false);
+            underline_->setSelected(false);
+            strike_->setSelected(false);
+            superscript_->setSelected(false);
+            subscript_->setSelected(false);
+            updateParagraphControls();
+        }
         else updateEmphasis();
     }
 
@@ -977,8 +1469,23 @@ private:
         body_->setVisible(editing);
         preview_->setVisible(write && hasWriting && reading_);
         count_->setVisible(hasWriting);
-        for (ui::View* v : std::vector<ui::View*>{undo_,redo_,style_,bold_,italic_,indent_,outdent_,find_}) v->setEnabled(editing);
-        for (ui::View* v : std::vector<ui::View*>{font_,size_,align_,previewButton_}) v->setEnabled(hasWriting && write);
+        for (ui::View* v : std::vector<ui::View*>{undo_,redo_,bold_,italic_,indent_,outdent_,find_,
+            paragraphButton_,headingButton_,
+            subheadingButton_,quoteButton_,bulletButton_,numberedButton_}) v->setEnabled(editing);
+
+        underline_->setEnabled(
+            editing && body_->visualEditingEnabled);
+
+        strike_->setEnabled(
+            editing && body_->visualEditingEnabled);
+
+        superscript_->setEnabled(
+            editing && body_->visualEditingEnabled);
+
+        subscript_->setEnabled(
+            editing && body_->visualEditingEnabled);
+        for (ui::View* v : std::vector<ui::View*>{font_,size_,align_,lineSpacing_,
+                     paragraphSpacing_,previewButton_}) v->setEnabled(hasWriting && write);
         for (ui::View* v : std::vector<ui::View*>{path_,browse_,submit_,back_}) v->setVisible(!write);
         for (ui::View* v : std::vector<ui::View*>{search_,replacement_,next_,replace_,endFind_}) v->setVisible(editing && findVisible_);
         searchPanel_->setRequestedVisible(
@@ -1005,10 +1512,57 @@ private:
         else if (!reading_) body_->setFocus();
     }
 
-    void remember() {
-        preferences_.setValue("Workspace/Project",place_.project);
-        preferences_.setValue("Workspace/Module",place_.module);
-        preferences_.setValue("Workspace/Writing",current_.id);
+    static std::string workspaceKey(
+        const std::string& project,
+        const std::string& property)
+    {
+        return "ProjectWorkspaces/" +
+            project + "/" + property;
+    }
+
+    void rememberNavigation()
+    {
+        // Filtered navigation is temporary and must
+        // never replace a project's normal workspace.
+        if (treeProject_.empty() || treeFiltering_)
+            return;
+
+        preferences_.setValue(
+            workspaceKey(treeProject_, "Scroll"),
+            treeScroll_->rememberedPosition());
+
+        for (const auto& [key, group] : treeGroups_) {
+            preferences_.setValue(
+                workspaceKey(
+                    key.first,
+                    "Expanded/" + key.second),
+                group->isExpanded());
+        }
+    }
+
+    void remember()
+    {
+        rememberNavigation();
+
+        preferences_.setValue(
+            "Workspace/Project", place_.project);
+
+        preferences_.setValue(
+            "Workspace/Module", place_.module);
+
+        preferences_.setValue(
+            "Workspace/Writing", current_.id);
+
+        if (!place_.project.empty()) {
+            preferences_.setValue(
+                workspaceKey(place_.project, "Module"),
+                place_.module);
+
+            preferences_.setValue(
+                workspaceKey(place_.project, "Writing"),
+                current_.id);
+        }
+
         preferences_.sync();
     }
     void updateTitles()
@@ -1028,10 +1582,7 @@ private:
 
         std::vector<Destination> destinations;
 
-        if (!treeFiltering_) {
-            for (const auto& [key, group] : treeGroups_)
-                treeExpansion_[key] = group->isExpanded();
-        }
+        rememberNavigation();
 
         const auto query =
             base::strings::toAsciiLower(filter_->text());
@@ -1083,12 +1634,12 @@ private:
                 continue;
             }
 
-            const auto previous =
-                treeExpansion_.find(moduleKey);
-
             const bool expanded = filtering ||
-                (previous == treeExpansion_.end()
-                    ? activeModule : previous->second);
+                preferences_.boolValue(
+                    workspaceKey(
+                        place_.project,
+                        "Expanded/" + module.key),
+                    activeModule);
 
             auto* group = tree->addGroup(
                 module.title, expanded);
@@ -1121,6 +1672,18 @@ private:
         }
 
         tree->setCurrentIndex(selected);
+
+        if (!filtering) {
+            for (const auto& [key, group] : newGroups) {
+                const auto preference = workspaceKey(
+                    key.first,
+                    "Expanded/" + key.second);
+
+                if (preferences_.contains(preference))
+                    group->setExpanded(
+                        preferences_.boolValue(preference));
+            }
+        }
 
         tree->onCurrentChanged = [
             this,
@@ -1155,9 +1718,18 @@ private:
                 });
         };
 
+        const double scroll = filtering
+            ? 0.
+            : preferences_.doubleValue(
+                workspaceKey(place_.project, "Scroll"));
+
         treeScroll_->setContentView(std::move(tree));
+
         treeGroups_ = std::move(newGroups);
         treeFiltering_ = filtering;
+        treeProject_ = place_.project;
+
+        treeScroll_->restorePosition(scroll);
     }
 
     void reloadPlace(std::string wanted) {
@@ -1212,12 +1784,39 @@ private:
         projectSelector_->setSpaces(std::move(spaces));
         projectSelector_->setCurrentSpace(place_.project);
     }
-    void switchPlace(WritingPlace place) {
+    void switchPlace(WritingPlace place)
+    {
         guard([&] {
-            if (!flush()) { reloadSelectorsAfterFailedSave(); return; }
-            const bool same = place.project == place_.project && place.module == place_.module;
-            filter_->setText(""); place_ = std::move(place);
-            reloadPlace(same ? current_.id : ""); page(Page::Write);
+            if (!flush()) {
+                reloadSelectorsAfterFailedSave();
+                return;
+            }
+
+            remember();
+
+            std::string wanted;
+
+            if (place.module.empty()) {
+                place.module = preferences_.stringValue(
+                    workspaceKey(place.project, "Module"));
+
+                wanted = preferences_.stringValue(
+                    workspaceKey(place.project, "Writing"));
+            }
+
+            if (place.project == place_.project &&
+                place.module == place_.module) {
+
+                wanted = current_.id;
+            }
+
+            filter_->setText("");
+
+            place_ = std::move(place);
+
+            reloadPlace(wanted);
+
+            page(Page::Write);
         });
     }
     void selectWriting(const std::string& id) {
@@ -1290,11 +1889,13 @@ private:
                     if (i < 0 || size_t(i) >= choices.size() || !flush()) return;
                     const auto& key = choices[i].key;
                     const auto source = projects_.locate(id);
+                    remember();
+
                     if (source.project != project || source.module != key)
                         projects_.relocateWriting(id,project,key);
                     movePanel_->close();
-                    place_ = {project,key};
                     filter_->setText("");
+                    place_ = {project,key};
                     reloadPlace(id); page(Page::Write); message("Writing moved");
                 } catch (const std::exception& e) { feedback->setText(e.what()); }
             };
@@ -1335,6 +1936,26 @@ private:
             items.push_back(std::move(value)); c->setItems(std::move(items)); c->setCurrentIndex(int(c->items().size()-1));
         };
         choose(font_,s.font); choose(size_,std::to_string(s.size)); align_->setCurrentIndex(s.alignment);
+        choose(lineSpacing_,
+            "Line " + std::to_string(s.lineSpacing) + "%");
+
+        choose(paragraphSpacing_,
+            "Gap " + std::to_string(s.paragraphSpacing) + "%");
+
+        body_->setLineHeightMultiplier(
+            s.lineSpacing / 100.);
+
+        body_->setParagraphSpacing(
+            s.paragraphSpacing / 100.);
+
+        rendered_->setLineHeightMultiplier(
+            s.lineSpacing / 100.);
+
+        rendered_->setParagraphSpacing(
+            s.paragraphSpacing / 100.);
+
+        title_->setFontFamily(s.font);
+
         body_->setFont(s.font,s.size,400);
         body_->setHorizontalAlignment(static_cast<ui::TextArea::HorizontalAlignment>(s.alignment));
         rendered_->setFontFamily(s.font); rendered_->setFontSize(s.size);
@@ -1343,7 +1964,15 @@ private:
     void applyViewStyle() {
         guard([&] {
             if (current_.id.empty()) return;
-            ViewStyle style{font_->currentText(),std::stoi(size_->currentText()),align_->currentIndex()};
+            ViewStyle style{
+                font_->currentText(),
+                std::stoi(size_->currentText()),
+                align_->currentIndex(),
+                std::stoi(
+                    lineSpacing_->currentText().substr(5)),
+                std::stoi(
+                    paragraphSpacing_->currentText().substr(4))
+            };
             projects_.setViewStyle(current_.id,style); setViewStyle(style);
         });
     }
@@ -1353,18 +1982,39 @@ private:
         auto newline = body_->text().rfind('\n',cursor-1);
         return newline == std::string::npos ? 0 : newline + 1;
     }
-    void lineStyle(int index) {
-        static const std::vector<std::string> prefixes{"", "# ", "## ", "- ", "> "};
-        if (index < 0 || size_t(index) >= prefixes.size()) return;
-        const auto start = lineStart();
-        const std::string_view line(body_->text().data()+start,body_->text().size()-start);
-        size_t existing = 0;
-        for (const auto& prefix : prefixes) if (!prefix.empty() && line.starts_with(prefix)) existing = prefix.size();
-        body_->select(start,start+existing);
-        if (prefixes[index].empty()) body_->eraseSelection();
-        else body_->insert(prefixes[index]);
+
+    void applyParagraphStyle(BlockKind kind)
+    {
+        if (body_->isReadOnly() ||
+            current_.id.empty())
+            return;
+
+        const auto [start, end] =
+            body_->selectionRange();
+
+        auto plan = planListParagraphStyle(
+            body_->text(), start, end, kind);
+
+        if (!plan) {
+            message("Unable to apply paragraph style.");
+            return;
+        }
+
+        body_->resetTypingStyle();
+
+        if (plan->source != body_->text()) {
+            body_->replaceSourceRange(
+                0,
+                body_->text().size(),
+                plan->source);
+        }
+
+        body_->select(plan->start, plan->end);
         body_->setFocus();
+
+        updateEmphasis();
     }
+
     void outdent() {
         size_t start = lineStart(), end = start;
         const auto& text = body_->text();
@@ -1378,7 +2028,16 @@ private:
         page(Page::Write);
         if (value) { search_->setFocus(); search_->selectAll(); }
     }
-    void openFind() { if (current_.id.empty()) return; reading_ = false; showFind(true); }
+    void openFind() {
+        if (body_->visualEditingEnabled) {
+            message("Visual Find / Replace is not yet available.");
+            return;
+        }
+
+        if (current_.id.empty()) return;
+        reading_ = false;
+        showFind(true);
+    }
     bool findNext() {
         const auto& needle = search_->text();
         if (needle.empty()) { search_->setFocus(); return false; }
@@ -1397,33 +2056,45 @@ private:
         findNext();
     }
     void buildPreview() {
-        // Present the supported emphasis and heading marks. The source always stays editable.
         std::vector<ui::Label::Span> spans;
-        std::string_view text(body_->text());
-        bool lineStart = true;
-        while (!text.empty()) {
-            ui::Label::Span run{};
-            size_t take = 0;
-            if (lineStart && (text.starts_with("# ") || text.starts_with("## "))) {
-                text.remove_prefix(text.starts_with("## ") ? 3 : 2);
-                take = std::min(text.find('\n'),text.size()); run.weight = 700;
-            } else if (text.starts_with("*")) {
-                size_t mark = text.starts_with("**") ? 2 : 1;
-                size_t end = text.find(text.substr(0,mark),mark);
-                if (end != std::string_view::npos && end > mark) {
-                    run.text = std::string(text.substr(mark,end-mark));
-                    run.weight = mark == 2 ? 700 : 400; run.italic = mark == 1;
-                    text.remove_prefix(end+mark); spans.push_back(std::move(run)); lineStart = false; continue;
+        const std::string_view text(body_->text());
+
+        for (const auto& run : parseManuscript(text)) {
+            ui::Label::Span span{};
+
+            if (run.marker) {
+                if (run.blockMarker &&
+                    run.block == BlockKind::ListItem) {
+                    span.text = "• ";
+                    spans.push_back(std::move(span));
                 }
-                take = mark;
-            } else if (text.front() == '\n') take = 1;
-            else take = std::min(text.find_first_of("*\n"),text.size());
-            run.text = std::string(text.substr(0,take)); text.remove_prefix(take);
-            lineStart = !run.text.empty() && run.text.back() == '\n';
-            spans.push_back(std::move(run));
+
+                continue;
+            }
+
+            span.text = std::string(
+                text.substr(
+                    run.start, run.end - run.start));
+
+            span.weight = blockFontWeight(
+                run.block, run.bold);
+
+            span.italic = run.italic;
+            span.underline = run.underline;
+            span.strikethrough = run.strikethrough;
+            span.fontScale =
+                blockFontScale(run.block) *
+                scriptSizeMultiplier(run.script);
+
+            span.baselineShift =
+                scriptBaselineShift(run.script);
+
+            spans.push_back(std::move(span));
         }
+
         rendered_->setSpans(std::move(spans));
     }
+
     void toggleRead() {
         if (current_.id.empty() || !flush()) return;
         reading_ = !reading_; showFind(false);
@@ -1437,56 +2108,93 @@ private:
         updateTitles(); remember(); page(Page::Write); message("Imported as a new writing");
     }
     void import(const fs::path& file) { importBytes(file,readText(file)); }
-    void filePage(Page target) {
-        if (!flush() || (target == Page::Export && current_.id.empty())) return;
-        if (appliance_) {
-            if (target == Page::Import) {
-                applianceFiles_.openText([this](const fs::path& name, std::string text) {
-                    guard([&] { importBytes(name,normalizeText(std::move(text))); });
-                });
-            } else {
-                applianceFiles_.saveText(exportName(current_.title),body_->text(),
-                    [this](const fs::path& name){ message("Exported " + name.filename().string()); });
+    void filePage(Page target)
+    {
+        if (!flush()) return;
+
+        if (target == Page::Export) {
+            if (current_.id.empty()) return;
+
+            const auto name = exportName(current_.title);
+            const auto text = body_->text();
+
+            std::function<void()> removable;
+
+            if (appliance_) {
+                removable = [this, name, text] {
+                    applianceFiles_.saveText(
+                        name, text,
+                        [this](const fs::path& saved) {
+                            message(
+                                "Exported " +
+                                saved.filename().string());
+                        });
+                };
             }
+
+            localExport_.show(
+                name, text,
+                [this](const std::string& saved) {
+                    message("Exported " + saved);
+                },
+                std::move(removable));
+
             return;
         }
-        const bool exporting = target == Page::Export;
-        fs::path dir = base::paths::userDirectory(base::paths::UserDirectory::Documents);
-        path_->setText((dir / (exporting ? exportName(current_.title) : "")).string());
-        submit_->setText(exporting ? "Export copy" : "Import writing"); page(target);
+
+        if (target != Page::Import) return;
+
+        if (appliance_) {
+            applianceFiles_.openText(
+                [this](const fs::path& name,
+                       std::string text) {
+                    guard([&] {
+                        importBytes(
+                            name,
+                            normalizeText(std::move(text)));
+                    });
+                });
+
+            return;
+        }
+
+        path_->setText(
+            base::paths::userDirectory(
+                base::paths::UserDirectory::Documents));
+
+        submit_->setText("Import writing");
+
+        page(Page::Import);
     }
-    void browse() {
-        const bool exporting = page_ == Page::Export;
-        chooser_.setMode(exporting ? ui::FileChooser::Mode::SaveFile : ui::FileChooser::Mode::OpenFile);
-        chooser_.setTitle(exporting ? "Export Markdown" : "Import a writing");
-        chooser_.setCurrentFolder(base::paths::userDirectory(base::paths::UserDirectory::Documents));
-        if (exporting) chooser_.setCurrentFile(path_->text());
+
+    void browse()
+    {
+        if (page_ != Page::Import) return;
+
+        chooser_.setMode(ui::FileChooser::Mode::OpenFile);
+        chooser_.setTitle("Import a writing");
+        chooser_.setCurrentFolder(
+            base::paths::userDirectory(
+                base::paths::UserDirectory::Documents));
+
         chooser_.open();
     }
-    void submitFile() {
+
+    void submitFile()
+    {
         guard([&] {
+            if (page_ != Page::Import) return;
+
             const fs::path file(path_->text());
-            if (!file.is_absolute()) throw std::runtime_error("Enter the full path to a file.");
-            if (page_ == Page::Import) { import(file); return; }
-            if (page_ != Page::Export || !flush()) return;
-            if (fs::exists(file) && !fs::is_regular_file(file)) throw std::runtime_error("Choose a filename.");
-            const auto target = fs::weakly_canonical(file);
-            const auto dir = fs::weakly_canonical(library_.path().parent_path());
-            const auto relative = target.lexically_relative(dir);
-            if (relative.empty() || *relative.begin() != "..")
-                throw std::runtime_error("Choose a file outside the writing library.");
-            auto write = [this, file] {
-                guard([&] {
-                    if (!base::file::writeAtomically(file.string(), body_->text()))
-                        throw std::runtime_error("The file could not be written.");
-                    page(Page::Write); message("Exported " + file.filename().string());
-                });
-            };
-            if (!fs::exists(file)) { write(); return; }
-            confirm_.setTitle("Replace this file?"); confirm_.setText(file.string());
-            confirm_.setConfirmText("Replace"); confirm_.setDestructive(true); confirm_.onAccepted = write; confirm_.show();
+
+            if (!file.is_absolute())
+                throw std::runtime_error(
+                    "Enter the full path to a file.");
+
+            import(file);
         });
     }
+
     void deleteLocal() {
         if (!flush() || current_.shared || current_.id.empty()) return;
         confirm_.setTitle("Delete this local writing?"); confirm_.setText(displayTitle(current_.title));
@@ -1505,6 +2213,21 @@ private:
         window_.addShortcut(ui::ControlModifier,'f',[this] { openFind(); });
         window_.addShortcut(ui::ControlModifier,'b',[this] { if (bold_->isEnabled()) body_->wrap("**"); });
         window_.addShortcut(ui::ControlModifier,'i',[this] { if (italic_->isEnabled()) body_->wrap("*"); });
+
+        window_.addShortcut(
+            ui::ControlModifier, 'u', [this] {
+                if (underline_->isEnabled())
+                    body_->toggleInlineStyle(
+                        UnderlineStyle);
+            });
+
+        window_.addShortcut(
+            ui::ControlModifier | ui::ShiftModifier,
+            'x', [this] {
+                if (strike_->isEnabled())
+                    body_->toggleInlineStyle(
+                        StrikethroughStyle);
+            });
         window_.addShortcut(ui::NoModifier,ui::key::F1+10,[this] { toggleFocus(); }); // F11
         window_.addShortcut(ui::NoModifier,ui::key::Escape,[this] {
             if (fullFocus_) toggleFocus();
@@ -1536,13 +2259,13 @@ private:
     ui::Label* projectsHeading_ = nullptr;
     ui::Label* settingsHeading_ = nullptr;
 
-    ui::ScrollView* treeScroll_ = nullptr;
+    WorkspaceScrollView* treeScroll_ = nullptr;
+
+    std::string treeProject_;
     using NavigationKey =
         std::pair<std::string, std::string>;
 
     bool treeFiltering_ = false;
-
-    std::map<NavigationKey, bool> treeExpansion_;
 
     std::vector<
         std::pair<NavigationKey, ui::NavigationGroup*>
@@ -1558,17 +2281,26 @@ private:
 
     Appearance appearance_;
     base::Settings preferences_;
-    ui::ComboBox *font_, *size_, *align_, *style_;
+    ui::ComboBox *font_, *size_, *align_;
+
+    WorkButton *paragraphButton_,
+               *headingButton_,
+               *subheadingButton_,
+               *quoteButton_,
+               *bulletButton_,
+               *numberedButton_;
+    ui::ComboBox *lineSpacing_, *paragraphSpacing_;
     ui::Label *rendered_, *count_, *status_, *location_, *section_;
     ui::ScrollView* preview_;
     ui::TextField *title_, *search_, *replacement_, *filter_, *path_;
     Manuscript* body_;
     WorkButton *focus_, *cloudButton_, *appearanceButton_, *newWriting_, *moduleButton_, *newProject_, *up_, *down_;
-    WorkButton *history_, *undo_, *redo_, *bold_, *italic_, *indent_, *outdent_, *find_, *previewButton_, *next_, *replace_, *endFind_;
+    WorkButton *history_, *undo_, *redo_, *bold_, *italic_, *underline_, *strike_, *superscript_, *subscript_, *indent_, *outdent_, *find_, *previewButton_, *next_, *replace_, *endFind_;
     WorkButton *emptyNew_, *browse_, *submit_, *back_, *import_, *export_, *move_, *delete_;
     std::unique_ptr<ui::DialogWindow> movePanel_;
     ui::FileChooser chooser_;
     ApplianceFiles applianceFiles_;
+    LocalExport localExport_;
     ui::ConfirmDialog confirm_;
     base::Timer saveTimer_;
     ProjectPanel projectPanel_;
