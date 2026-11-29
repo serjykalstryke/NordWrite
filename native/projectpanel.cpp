@@ -218,7 +218,8 @@ struct ProjectPanel::State {
         using Palette = ui::SoftGlassPalette;
 
         accentPicker->setSpaces({
-            {"system", "System appearance", "refresh"},
+            {"system", "System appearance", "refresh",
+                appearance.defaultPalette()},
             {"boreal", "Boreal", "folder", Palette::Boreal},
             {"arctic", "Arctic", "folder", Palette::Arctic},
             {"tundra", "Tundra", "folder", Palette::Tundra}

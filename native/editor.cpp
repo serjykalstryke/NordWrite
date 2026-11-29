@@ -890,6 +890,8 @@ private:
             ui::Theme::current().highlight,
             ui::Theme::current().highlightedText);
 
+        refreshProjectSelector();
+
         document_->requestPaint();
         requestLayout();
         requestPaint();
@@ -1038,15 +1040,7 @@ private:
 
         auto tree = std::make_unique<NavigationTree>();
 
-        const auto active = std::find_if(
-            allProjects_.begin(), allProjects_.end(),
-            [this](const auto& item) {
-                return item.id == place_.project;
-            });
 
-        if (active != allProjects_.end())
-            tree->setNavigationPalette(
-                projectPalette(active->appearance.accent));
         tree->setMargins({0., 0., 22., 0.});
 
         decltype(treeGroups_) newGroups;
@@ -1173,8 +1167,7 @@ private:
         if (project == allProjects_.end()) project = allProjects_.begin();
         place_.project = project->id;
 
-        sidebar_->setPaletteOverride(
-            projectPalette(project->appearance.accent));
+
         modules_ = projects_.modules(project->id);
         std::erase_if(modules_, [](const auto& m) { return !m.visible; });
         if (modules_.empty()) throw std::runtime_error("No visible project modules.");
@@ -1188,6 +1181,10 @@ private:
         auto item = std::find_if(writings_.begin(),writings_.end(),[&](auto& e){return e.id==wanted;});
         if (item == writings_.end()) item = writings_.begin();
         display(item == writings_.end() ? Draft{} : library_.load(item->id));
+
+        appearance_.setProjectPalette(
+            projectPalette(project->appearance.accent));
+
         updateTitles(); syncControls(); remember();
 
         // Reflect the successfully loaded project.
@@ -1195,6 +1192,11 @@ private:
         projectsHeading_->setToolTip(
             project->title + " / " + project->kind);
 
+        refreshProjectSelector();
+    }
+
+    void refreshProjectSelector()
+    {
         std::vector<ui::SidebarSpaceSelector::Space> spaces;
 
         for (const auto& item : allProjects_) {
@@ -1203,6 +1205,7 @@ private:
                 item.title,
                 projectIcon(item.kind, item.appearance),
                 projectPalette(item.appearance.accent)
+                    .value_or(appearance_.defaultPalette())
             });
         }
 

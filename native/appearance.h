@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ui/geometry.h>
 #include <ui/softglass_material.h>
 
@@ -16,6 +17,11 @@ public:
     explicit Appearance(nord::ui::Window& window);
     ~Appearance();
     void show();
+
+    void setProjectPalette(
+        std::optional<nord::ui::SoftGlassPalette> palette);
+
+    nord::ui::SoftGlassPalette defaultPalette() const;
     void onChanged(std::function<void()> callback);
     void drawMaterial(nord::ui::Painter&, nord::ui::RectF, double radius, Material) const;
 

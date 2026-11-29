@@ -48,7 +48,7 @@ std::string settingsFile() {
 struct Appearance::State {
     ui::Window& window;
     base::Settings preferences{settingsFile()};
-    ui::Theme desktop = ui::Theme::current();
+    ui::Theme desktop = ui::Theme::baseTheme();
     int paletteIndex = 0;
     int modeIndex = 0;
     bool dark = false;
@@ -76,7 +76,7 @@ struct Appearance::State {
             if (mode == modes[i]) modeIndex = static_cast<int>(i);
         desktopChanges = ui::Theme::changed().connect([this] {
             if (applying) return;
-            desktop = ui::Theme::current();
+            desktop = ui::Theme::baseTheme();
             apply();
         });
         apply();
@@ -86,7 +86,12 @@ struct Appearance::State {
         dark = modeIndex == 2 || (modeIndex == 0 && desktop.darkMode);
         const auto palette = palettes[paletteIndex].palette;
 
-        roles = ui::softGlassColors(palette, dark);
+        const auto effectivePalette =
+            ui::Theme::applicationPaletteOverride()
+                .value_or(palette);
+
+        roles = ui::softGlassColors(
+            effectivePalette, dark);
 
         auto theme = ui::softGlassTheme(
             desktop, palette, dark);
@@ -118,7 +123,17 @@ struct Appearance::State {
         form->setMargins({8, 0, 8, 6});
         ui::LayoutHints fill{};
         fill.fillWidth = true;
-        form->addChild<ui::Label>("Color palette");
+        form->addChild<ui::Label>("Default color palette");
+
+        if (ui::Theme::applicationPaletteOverride()) {
+            auto* info = form->addChild<ui::Label>(
+                "The active project has its own palette. "
+                "This setting applies to projects "
+                "using the default appearance.");
+
+            info->setWrap(true);
+            info->setLayoutHints(fill);
+        }
         auto* palette = form->addChild<ui::SegmentedControl>(
             std::vector<std::string>{palettes[0].name, palettes[1].name, palettes[2].name});
         palette->setLayoutHints(fill);
@@ -155,6 +170,31 @@ Appearance::Appearance(ui::Window& window) : state_(std::make_unique<State>(wind
 Appearance::~Appearance() = default;
 void Appearance::onChanged(std::function<void()> callback) { state_->changed = std::move(callback); }
 void Appearance::show() { state_->show(); }
+
+ui::SoftGlassPalette Appearance::defaultPalette() const
+{
+    return palettes[state_->paletteIndex].palette;
+}
+
+void Appearance::setProjectPalette(
+    std::optional<ui::SoftGlassPalette> palette)
+{
+    if (ui::Theme::applicationPaletteOverride() == palette)
+        return;
+
+    state_->roles = ui::softGlassColors(
+        palette.value_or(defaultPalette()),
+        state_->dark);
+
+    state_->applying = true;
+
+    ui::Theme::setApplicationPaletteOverride(palette);
+
+    state_->applying = false;
+
+    if (state_->changed)
+        state_->changed();
+}
 Color Appearance::paper() const { return state_->roles.paper; }
 Color Appearance::matte() const { return state_->roles.matte; }
 Color Appearance::rail() const { return state_->roles.rail; }
