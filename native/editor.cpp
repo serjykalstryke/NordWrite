@@ -743,8 +743,8 @@ public:
         const char* visual =
             std::getenv("NORD_WRITE_VISUAL_EDIT");
 
-        if (visual &&
-            std::string_view(visual) == "1") {
+        if (!visual ||
+            std::string_view(visual) != "0") {
 
             body_->enableVisualEditing();
 
