@@ -3,12 +3,13 @@
 #include <functional>
 #include <memory>
 #include <ui/geometry.h>
+#include <ui/softglass_material.h>
 
 namespace nord::ui { class Painter; class Window; }
 
 namespace nordwrite {
 
-enum class Material { Paper, Toolbar, Rail, Resin, Inset, Pressed, Engaged, NavEngaged, Disabled };
+using Material = nord::ui::SoftGlassMaterial;
 
 class Appearance {
 public:

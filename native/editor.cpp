@@ -6,7 +6,14 @@
 #include "workspace_controls.h"
 #include "emphasis.h"
 #include "versions.h"
-#include "writing_header.h"
+#include "ui/split_view.h"
+#include "ui/sidebar.h"
+#include "ui/floating_canvas.h"
+#include "ui/window_controls.h"
+#include "ui/window_perimeter.h"
+#include "ui/header_button.h"
+#include "ui/softglass_palette.h"
+#include "base/event_loop.h"
 #include "appliance_files.h"
 #include <cmath>
 #include <string_view>
@@ -202,6 +209,128 @@ public:
     }
 };
 
+
+class WorkspaceSplit final : public ui::SplitView {
+public:
+    void setSidebar(ui::FrostedSurface* sidebar)
+    {
+        sidebar_ = sidebar;
+    }
+
+protected:
+    void layout() override
+    {
+        ui::SplitView::layout();
+
+        auto* owner = window();
+
+        if (!owner || !sidebar_)
+            return;
+
+        const auto& theme = ui::Theme::current();
+
+        const bool available =
+            !isCollapsed() &&
+            theme.palette.has_value() &&
+            !theme.reduceTransparency &&
+            owner->backgroundGlassAvailable();
+
+        sidebar_->setBackdropAvailable(available);
+
+        if (available != glassActive_) {
+            glassActive_ = available;
+
+            if (available) {
+                owner->setBackgroundColor(
+                    ui::Color::rgb(0).withAlpha(0));
+
+                owner->setTranslucentSubpixelText(false);
+            } else {
+                owner->setBackgroundGlass(std::nullopt);
+                owner->setBackgroundColor(std::nullopt);
+                owner->setTranslucentSubpixelText(true);
+
+                lastGlass_.reset();
+                lastBounds_.reset();
+            }
+        }
+
+        if (!available)
+            return;
+
+        const auto roles = ui::softGlassColors(
+            *theme.palette, theme.darkMode);
+
+        ui::GlassMaterial glass;
+
+        glass.blurSigma = 18.;
+        glass.bevel = 8.;
+        glass.depth = 10.;
+        glass.displacement = 4.;
+        glass.chroma = .01;
+        glass.saturation = .85;
+
+        glass.tintRed = roles.navigation.r / 255.;
+        glass.tintGreen = roles.navigation.g / 255.;
+        glass.tintBlue = roles.navigation.b / 255.;
+        glass.tintAlpha = .16;
+
+        if (lastGlass_ != glass) {
+            owner->setBackgroundGlass(glass);
+            lastGlass_ = glass;
+        }
+
+        if (lastBounds_ != localRect()) {
+            owner->setBackgroundBlur(localRect(), 14.);
+            lastBounds_ = localRect();
+        }
+    }
+
+    void paint(ui::Painter& painter) override
+    {
+        painter.fillRect(
+            contentPane()->geometry(),
+            ui::Theme::current().background);
+    }
+
+private:
+    ui::FrostedSurface* sidebar_ = nullptr;
+    bool glassActive_ = false;
+    std::optional<ui::GlassMaterial> lastGlass_;
+    std::optional<ui::RectF> lastBounds_;
+};
+
+// The containing sidebar supplies the glass housing.
+// This tree uses native navigation items without
+// painting a second housing over the first.
+
+class NavigationTree final : public ui::Sidebar {
+protected:
+    void paint(ui::Painter&) override {}
+};
+
+// Document-specific geometry remains independent
+// of the floating tool panels.
+
+class DocumentSurface final : public ui::View {
+public:
+    std::function<void()> onLayout;
+    std::function<void(ui::Painter&)> onPaint;
+
+protected:
+    void layout() override
+    {
+        if (onLayout)
+            onLayout();
+    }
+
+    void paint(ui::Painter& painter) override
+    {
+        if (onPaint)
+            onPaint(painter);
+    }
+};
+
 } // namespace
 
 class Editor : public ui::View {
@@ -216,50 +345,23 @@ public:
                  [this] { return current_.id; }, [this] { refresh(); })
     {
         navigator_ = preferences_.boolValue("Workspace/Navigator", true);
-        header_ = addChild<WritingHeader>(window_, appearance_);
-        logo_ = addChild<ui::IconImage>("/Applications/Nord Write.app/Contents/Resources/icon.svg", 72);
-        logo_->setFallbackName("nord-write");
-        brand_ = label(product::name, 17, 600);
-        navigation_ = button("Navigator", [this] { toggleNavigator(); });
         projectChoice_ = combo({}, "Current project", [this](int n) {
             if (n < 0 || static_cast<size_t>(n) >= allProjects_.size()) return;
             const auto id = allProjects_[n].id;
             switchPlace({id, ""});
         });
-        writingChoice_ = combo({}, "Current writing", [this](int n) {
-            if (n >= 0 && static_cast<size_t>(n) < writings_.size()) selectWriting(writings_[n].id);
-        });
         focus_ = button("Focus Mode", [this] { toggleFocus(); });
         cloudButton_ = button("Nord Cloud", [this] { if (flush()) cloud_.show(); });
         appearanceButton_ = button("Appearance", [this] { appearance_.show(); });
 
-        projectTitle_ = label("", 20, 600);
-        projectTitle_->setFontFamily("Liberation Serif");
-        projectTitle_->setWrap(true);
-        projectTitle_->setMaximumLineCount(2);
-        projectMark_ = addChild<RecessedGlyph>(23); projectMark_->setSymbol(workspaceGlyph("Current project"));
         projectKind_ = label("", 12);
-        moduleList_ = list(32, [this](WorkButton* b, size_t row) {
-            const auto& m = modules_.at(row);
-            b->setText(m.title); b->setName(m.title); b->setToolTip(m.title); b->setGlyph(m.key);
-            b->setSelected(m.key == place_.module);
-            b->onClicked = [this, key = m.key] { switchPlace({place_.project, key}); };
-        });
-        writingLabel_ = label("Writings", 13, 600);
-        writingList_ = list(30, [this](WorkButton* b, size_t row) {
-            const auto& e = filtered_.at(row);
-            b->setText(displayTitle(e.title)); b->setName(displayTitle(e.title)); b->setGlyph("Current writing");
-            b->setSelected(e.id == current_.id);
-            b->setToolTip(e.title);
-            b->onClicked = [this, id = e.id] { selectWriting(id); };
-        });
         moduleButton_ = button("Add / edit modules", [this] { if (flush()) projectPanel_.showModules(place_.project); });
         newProject_ = button("New project", [this] { if (flush()) projectPanel_.showNew(); });
         auto* filter = addChild<WorkField>(appearance_);
         filter->setSearchIcon();
         filter_ = filter;
         filter_->setPlaceholder("Filter writings");
-        filter_->onTextChanged = [this] { filterWritings(); };
+        filter_->onTextChanged = [this] { guard([&] { filterWritings(); }); };
         newWriting_ = button("New writing", [this] { newDraft(); });
         up_ = button("↑", [this] { reorder(-1); });
         down_ = button("↓", [this] { reorder(1); });
@@ -341,6 +443,8 @@ public:
         chooser_.onRejected = [this] { path_->setFocus(); };
         saveTimer_.setSingleShot(true);
         saveTimer_.onTimeout = [this] { flush(); };
+        buildWorkspace();
+
         appearance_.onChanged([this] { updateAppearance(); });
         updateAppearance();
         initShortcuts();
@@ -392,149 +496,7 @@ public:
 protected:
     void layout() override
     {
-        const double w = geometry().width, h = geometry().height;
-        const bool compact = w < 900;
-        const double header = appliance_ || fullFocus_ ? 0 : 31;
-        header_->setGeometry({0, 0, w, header});
-        const double gap = 4;
-        double x = 12, y = header + 7;
-        auto place = [&](ui::View* v, double width) {
-            v->setGeometry({x,y,width,31});
-            x += width + gap;
-        };
-        logo_->setVisible(!compact); brand_->setVisible(!compact);
-        if (!compact) { place(logo_,30); place(brand_,90); }
-        place(navigation_,compact ? 77 : 99);
-        const double trailing = compact ? 63+66+66 : 101+108+108;
-        const double selectors = std::max(100., w - x - trailing - 5*gap - 12);
-        place(projectChoice_,std::floor(selectors*.46));
-        place(writingChoice_,std::floor(selectors*.54));
-        place(cloudButton_,compact ? 63 : 101); place(appearanceButton_,compact ? 66 : 108);
-        place(focus_,compact ? 66 : 108);
-        cloudButton_->setText(compact ? "Cloud" : "Nord Cloud");
-        appearanceButton_->setText(compact ? "Theme" : "Appearance");
-        focus_->setText(fullFocus_ ? "Exit Focus" : compact ? "Focus" : "Focus Mode");
-        railTop_ = header + 49;
-        railWidth_ = navigator_ ? std::clamp(w*.183,156.,214.) : 0;
-        const double left = railWidth_ + 11, right = w - 9;
-        const double pane = right - left;
-        x=left+6; y=railTop_+5;
-        toolbarGroups_.clear();
-        using Cell = std::pair<ui::View*,double>;
-        auto group = [&](std::initializer_list<Cell> cells) {
-            double width=6;
-            for (auto [view,cellWidth] : cells) width+=cellWidth+2;
-            if (x+width > right-4 && x>left+6) {x=left+6; y+=37;}
-            const double start=x;
-            x+=3;
-            for (auto [view,cellWidth] : cells) {
-                view->setGeometry({x,y,cellWidth,31});
-                x+=cellWidth+2;
-            }
-            x+=3;
-            toolbarGroups_.push_back({start,y-1,width,34});
-            x+=4;
-        };
-        group({{undo_,34},{redo_,34}});
-        group({{style_,129},{font_,151},{size_,65}});
-        group({{bold_,33},{italic_,33},{align_,85}});
-        group({{indent_,33},{outdent_,33}});
-        group({{find_,118},{previewButton_,68},{history_,86}});
-        toolbarRect_={left,railTop_,pane,y+36-railTop_};
-        const double paperTop=toolbarRect_.bottom()+5;
-        paperRect_ = {left,paperTop,pane,std::max(1.,h-paperTop-49)};
-        if (navigator_) {
-            const double rX=13, rW=railWidth_-18;
-            const double start=railTop_+10;
-            const bool cover = rW >= 171;
-            projectMark_->setVisible(cover);
-            projectMark_->setGeometry({rX+3,start+5,34,39});
-            const double textX=rX+(cover ? 46 : 6);
-            projectTitle_->setFontSize(cover ? 19 : 17);
-            projectTitle_->setGeometry({textX,start,std::max(20.,rX+rW-textX-3),41});
-            projectKind_->setGeometry({textX,start+39,rX+rW-textX,16});
-            const double modulesTop=start+62;
-            const double fixedBottom=h-49;
-            const double reserve = 103+58+std::min(100.,std::max(33.,filtered_.size()*33.));
-            const double moduleMax=std::max(33.,fixedBottom-reserve-modulesTop-6);
-            const auto visibleRows=std::max(1.,std::floor(moduleMax/35));
-            const double moduleHeight=std::min(modules_.size()*35.,visibleRows*35.);
-            moduleList_->setGeometry({rX,modulesTop,rW,moduleHeight});
-            double wy = modulesTop + moduleHeight + 8;
-            writingLabel_->setGeometry({rX + 6, wy, rW - 12, 22});
-            filter_->setGeometry({rX, wy + 24, rW, 28});
-            writingList_->setGeometry({rX, wy + 56, rW, std::max(0., fixedBottom - 103 - wy - 56)});
-            newWriting_->setText(rW < 160 ? "New" : "New writing");
-            newWriting_->setToolTip("Create a writing in this module");
-            newWriting_->setGeometry({rX, fixedBottom - 98, rW - 66, 29});
-            up_->setGeometry({rX+rW-62, fixedBottom - 98, 28, 29});
-            down_->setGeometry({rX+rW-30, fixedBottom - 98, 30, 29});
-            moduleButton_->setGeometry({rX, fixedBottom - 64, rW, 29});
-            newProject_->setGeometry({rX, fixedBottom - 30, rW, 29});
-        }
-        const double inset = std::max(compact ? 18. : 34., (pane - 702.) / 2);
-        x = left + inset; y = paperRect_.y + std::clamp(h * .048, 15., 44.);
-        const double wide = std::max(0., pane - 2 * inset);
-        if (findVisible_ && page_ == Page::Write) {
-            const double field = std::max(48., (wide - 174) / 2);
-            place(search_,field); place(replacement_,field); place(next_,42); place(replace_,62); place(endFind_,48);
-            x = left + inset; y += 43;
-        }
-        title_->setGeometry({x, y, wide, 43});
-        const double documentY = y + 62;
-        const ui::RectF document{x, documentY, wide, std::max(1., paperRect_.bottom() - documentY - 17)};
-        body_->setGeometry(document);
-        preview_->setGeometry(document);
-        section_->setGeometry({x, y, wide, 46});
-        const double fieldY = y + 58;
-        path_->setGeometry({x, fieldY, std::max(0., wide - 96), 34});
-        browse_->setGeometry({x + wide - 90, fieldY, 90, 34});
-        submit_->setGeometry({x, fieldY + 50, 112, 34});
-        back_->setGeometry({x + 120, fieldY + 50, 130, 34});
-        emptyNew_->setGeometry({x, fieldY, 134, 34});
-
-        x = 13; y = h - 39;
-        const double available = std::max(48., w - 320);
-        place(location_, std::min(railWidth_ ? railWidth_ - 12 : 125., available * .32));
-        double actions=compact ? 56+56+68+68 : 76+76+86+82;
-        x+=8;
-        place(status_,std::max(60.,w-x-actions-78-6*gap-14));
-        place(count_,78); place(import_,compact ? 56 : 76); place(export_,compact ? 56 : 76);
-        place(move_,compact ? 68 : 86); place(delete_,compact ? 68 : 82);
-    }
-
-    void paint(ui::Painter& p) override
-    {
-        const auto r=localRect();
-        p.fillRect(r,appearance_.matte());
-        const double top=header_->isVisible() ? header_->geometry().height : 0;
-        appearance_.drawMaterial(p,{4,top+1,r.width-8,44},11,Material::Toolbar);
-        if (navigator_) {
-            const ui::RectF rail{5,railTop_,railWidth_-1,std::max(1.,paperRect_.bottom()-railTop_)};
-            appearance_.drawMaterial(p,rail,13,Material::Rail);
-            if (projectMark_->isVisible()) {
-                const auto mark=projectMark_->geometry();
-                p.drawRoundedRect(mark,{6},appearance_.navigationSelection(),1,appearance_.navigationMuted().withAlpha(.5));
-            }
-            const auto heading=writingLabel_->geometry();
-            p.drawHorizontalLine(rail.x+11,heading.y-4,rail.width-22,appearance_.navigationMuted().withAlpha(.38));
-        }
-        appearance_.drawMaterial(p,toolbarRect_,11,Material::Toolbar);
-        for (const auto& g:toolbarGroups_) {
-            p.fillRoundedRect(g,8,appearance_.shadow().withAlpha(appearance_.reducedTransparency() ? .08 : .15));
-        }
-        if (!appearance_.reducedTransparency())
-            p.drawOuterShadow(paperRect_,12,ui::Corners::Circular,2.1,appearance_.shadow().withAlpha(.22),{0,1});
-        appearance_.drawMaterial(p,paperRect_,12,Material::Paper);
-        if (page_ == Page::Write && !current_.id.empty()) {
-            const auto title=title_->geometry();
-            p.drawHorizontalLine(title.x,title.bottom()+7,title.width,appearance_.paperInk().withAlpha(.32));
-        }
-        appearance_.drawMaterial(p,{5,r.height-44,r.width-10,40},10,Material::Toolbar);
-        if (!current_.id.empty() && status_->text()==savedMessage()) {
-            const auto s=status_->geometry();
-            p.fillEllipse({s.x-7,s.y+s.height*.5-2.5,5,5},appearance_.success());
-        }
+        split_->setGeometry(localRect());
     }
 
 private:
@@ -558,27 +520,360 @@ private:
         c->setToolTip(purpose); c->setName(purpose); c->onActivated = std::move(fn);
         return c;
     }
-    ui::ListView* list(double height, std::function<void(WorkButton*,size_t)> bind) {
-        auto* v = addChild<ui::ListView>();
-        v->setRowHeight(height); v->setSpacing(3);
-        v->createItem = [this] {
-            auto row = std::make_unique<WorkButton>(appearance_, "");
-            row->setNavigationRow();
-            return row;
+    void buildWorkspace()
+    {
+        split_ = addChild<WorkspaceSplit>();
+
+        split_->setLeadingWidth(260.);
+        window_.setTopDragHeight(42.);
+
+        sidebar_ = split_->leadingPane()
+            ->addChild<ui::FrostedSurface>(
+                ui::FrostedRole::Navigation);
+
+        split_->setSidebar(sidebar_);
+
+        sidebar_->setMargins({12., 50., 12., 12.});
+        sidebar_->setSpacing(8.);
+
+        sidebar_->setLayoutHints({
+            .fillWidth = true,
+            .fillHeight = true
+        });
+
+        auto* controls = split_->topLeadingControls();
+
+        windowControls_ =
+            controls->addChild<ui::WindowControls>();
+
+        collapse_ =
+            controls->addChild<ui::HeaderButton>("", 26.);
+
+        collapse_->setMovesWindow(false);
+
+        collapse_->onClicked = [this] {
+            toggleNavigator();
         };
-        v->bindItem = [bind=std::move(bind)](ui::View* row, size_t index) { bind(static_cast<WorkButton*>(row), index); };
-        return v;
+
+        // Transfer ownership rather than recreating
+        // the writing controls and their callbacks.
+
+        auto adopt = [this](
+            ui::View* parent,
+            ui::View* child,
+            ui::LayoutHints hints = {})
+        {
+            child->setLayoutHints(hints);
+
+            auto owned = takeChild(child);
+
+            if (!owned)
+                throw std::runtime_error(
+                    "Could not migrate workspace control.");
+
+            parent->addChild(std::move(owned));
+        };
+
+        const ui::LayoutHints fill{
+            .fillWidth = true
+        };
+
+        adopt(sidebar_, projectChoice_, fill);
+        adopt(sidebar_, projectKind_, fill);
+        adopt(sidebar_, filter_, fill);
+
+        treeScroll_ =
+            sidebar_->addChild<ui::ScrollView>();
+
+        treeScroll_->setElastic(false);
+
+        treeScroll_->setLayoutHints({
+            .fillWidth = true,
+            .fillHeight = true
+        });
+
+        adopt(sidebar_, location_, fill);
+
+        auto* writingActions =
+            sidebar_->addChild<ui::Row>();
+
+        writingActions->setSpacing(4.);
+        writingActions->setLayoutHints(fill);
+
+        adopt(writingActions, newWriting_, {
+            .fillWidth = true
+        });
+
+        adopt(writingActions, up_, {
+            .preferredWidth = 28.
+        });
+
+        adopt(writingActions, down_, {
+            .preferredWidth = 28.
+        });
+
+        adopt(sidebar_, moduleButton_, fill);
+        adopt(sidebar_, newProject_, fill);
+
+        // The document fills the content pane.
+
+        canvas_ = split_->contentPane()
+            ->addChild<ui::FloatingCanvas>();
+
+        canvas_->setLayoutHints({
+            .fillWidth = true,
+            .fillHeight = true
+        });
+
+        document_ = canvas_->content()
+            ->addChild<DocumentSurface>();
+
+        document_->setLayoutHints({
+            .fillWidth = true,
+            .fillHeight = true
+        });
+
+        document_->setClipsChildren(true);
+
+        for (ui::View* view :
+            std::vector<ui::View*>{
+                title_, body_, preview_, section_,
+                path_, browse_, submit_, back_,
+                emptyNew_
+            }) {
+            adopt(document_, view);
+        }
+
+        document_->onLayout = [this] {
+            layoutDocument();
+        };
+
+        document_->onPaint = [this](ui::Painter& p) {
+            p.fillRect(
+                document_->localRect(),
+                appearance_.paper());
+
+            if (page_ == Page::Write &&
+                !current_.id.empty()) {
+                const auto r = title_->geometry();
+
+                p.drawHorizontalLine(
+                    r.x, r.bottom() + 7.,
+                    r.width,
+                    appearance_.paperInk().withAlpha(.32));
+            }
+        };
+
+        // Small groups of controls replace the ribbon.
+
+        auto row = [](ui::Column* parent) {
+            auto* result =
+                parent->addChild<ui::Row>();
+
+            result->setSpacing(4.);
+            return result;
+        };
+
+        auto item = [&](ui::Row* parent,
+                        ui::View* view,
+                        double width)
+        {
+            adopt(parent, view, {
+                .preferredWidth = width,
+                .preferredHeight = 32.
+            });
+        };
+
+        formatting_ = canvas_->addCollapsiblePanel(
+            ui::FloatingAnchor::TopRight,
+            "Format");
+
+        auto* formatting = formatting_->expandedContent();
+
+        auto* edits = row(formatting);
+
+        item(edits, undo_, 34.);
+        item(edits, redo_, 34.);
+        item(edits, bold_, 34.);
+        item(edits, italic_, 34.);
+        item(edits, indent_, 34.);
+        item(edits, outdent_, 34.);
+
+        auto* typography = row(formatting);
+
+        item(typography, font_, 155.);
+        item(typography, size_, 68.);
+
+        auto* paragraph = row(formatting);
+
+        item(paragraph, style_, 130.);
+        item(paragraph, align_, 93.);
+
+        formatting_->setCollapsed(true);
+
+        // Document-level commands.
+
+        documentTools_ = canvas_->addCollapsiblePanel(
+            ui::FloatingAnchor::TopRight,
+            "Document");
+
+        auto* documentTools =
+            documentTools_->expandedContent();
+
+        adopt(documentTools, find_, fill);
+        adopt(documentTools, previewButton_, fill);
+        adopt(documentTools, history_, fill);
+        adopt(documentTools, import_, fill);
+        adopt(documentTools, export_, fill);
+        adopt(documentTools, move_, fill);
+        adopt(documentTools, delete_, fill);
+
+        documentTools_->setCollapsed(true);
+
+        // Application-level commands.
+
+        workspaceTools_ = canvas_->addCollapsiblePanel(
+            ui::FloatingAnchor::TopRight,
+            "Workspace");
+
+        auto* workspace =
+            workspaceTools_->expandedContent();
+
+        adopt(workspace, cloudButton_, fill);
+        adopt(workspace, appearanceButton_, fill);
+        adopt(workspace, focus_, fill);
+
+        workspaceTools_->setCollapsed(true);
+
+        // Find and replace is an independent overlay.
+
+        searchPanel_ = canvas_->addPanel(
+            ui::FloatingAnchor::TopCenter);
+
+        adopt(searchPanel_, search_, {
+            .fillWidth = true,
+            .preferredWidth = 220.
+        });
+
+        adopt(searchPanel_, replacement_, {
+            .fillWidth = true,
+            .preferredWidth = 220.
+        });
+
+        auto* findActions = row(searchPanel_);
+
+        item(findActions, next_, 64.);
+        item(findActions, replace_, 72.);
+        item(findActions, endFind_, 64.);
+
+        searchPanel_->setRequestedVisible(false);
+
+        // Save status is information, not a footer.
+
+        auto* statusPanel = canvas_->addPanel(
+            ui::FloatingAnchor::BottomRight);
+
+        auto* statusRow = row(statusPanel);
+
+        status_->setElide(ui::Label::Elide::Right);
+
+        item(statusRow, status_, 180.);
+        item(statusRow, count_, 80.);
+
+        body_->onCaretGeometryChanged = [this] {
+            if (!body_->hasFocus() ||
+                !body_->isVisible())
+                return;
+
+            auto caret = body_->caretRectangle();
+
+            const auto position =
+                canvas_->mapFromWindow(
+                    body_->mapToWindow(caret.topLeft()));
+
+            caret.x = position.x;
+            caret.y = position.y;
+
+            canvas_->setProtectedRect(caret);
+        };
     }
 
-    void updateAppearance() {
-        title_->setTextColor(appearance_.paperInk()); body_->setTextColor(appearance_.paperInk());
+    void layoutDocument()
+    {
+        const auto bounds = document_->localRect();
+
+        const double inset = std::min(
+            bounds.width / 4.,
+            std::max(
+                24., (bounds.width - 702.) / 2.));
+
+        const double width = std::max(
+            0., bounds.width - 2. * inset);
+
+        const double y = 54.;
+
+        title_->setGeometry({
+            inset, y, width, 43.
+        });
+
+        const ui::RectF manuscript{
+            inset, y + 62., width,
+            std::max(1., bounds.height - y - 79.)
+        };
+
+        body_->setGeometry(manuscript);
+        preview_->setGeometry(manuscript);
+
+        section_->setGeometry({
+            inset, y, width, 46.
+        });
+
+        const double fieldY = y + 58.;
+
+        path_->setGeometry({
+            inset, fieldY,
+            std::max(0., width - 96.), 34.
+        });
+
+        browse_->setGeometry({
+            inset + std::max(0., width - 90.),
+            fieldY, 90., 34.
+        });
+
+        submit_->setGeometry({
+            inset, fieldY + 50., 112., 34.
+        });
+
+        back_->setGeometry({
+            inset + 120., fieldY + 50., 130., 34.
+        });
+
+        emptyNew_->setGeometry({
+            inset, fieldY, 134., 34.
+        });
+    }
+
+    void updateAppearance()
+    {
+        title_->setTextColor(appearance_.paperInk());
+        body_->setTextColor(appearance_.paperInk());
         rendered_->setColor(appearance_.paperInk());
-        projectTitle_->setColor(appearance_.onNavigation()); projectKind_->setColor(appearance_.navigationMuted());
-        writingLabel_->setColor(appearance_.onNavigation());
-        projectMark_->setTint(appearance_.onNavigation(),appearance_.navigationMuted().withAlpha(.20));
-        body_->setSelectionColors(ui::Theme::current().highlight, ui::Theme::current().highlightedText);
+
+        projectKind_->setColor(
+            appearance_.navigationMuted());
+
+        location_->setColor(
+            appearance_.onNavigation());
+
+        body_->setSelectionColors(
+            ui::Theme::current().highlight,
+            ui::Theme::current().highlightedText);
+
+        document_->requestPaint();
+        requestLayout();
         requestPaint();
     }
+
     void message(const std::string& value) {
         status_->setText(value);
         status_->setToolTip(value);
@@ -635,13 +930,25 @@ private:
         const bool hasWriting = !current_.id.empty();
         const bool editing = write && hasWriting && !reading_;
         if (!write) findVisible_ = false;
-        header_->setVisible(!appliance_ && !fullFocus_);
+        windowControls_->setVisible(
+            !appliance_ && !fullFocus_);
+
+        split_->setCollapsed(!navigator_);
+
+        collapse_->setGlyph(
+            navigator_ ? "chevron-left"
+                       : "chevron-right", 16.);
+
+        collapse_->setToolTip(
+            navigator_ ? "Hide sidebar"
+                       : "Show sidebar");
+
+        canvas_->setTopInset(
+            navigator_ ? 12. : 50.);
         focus_->setSelected(fullFocus_);
-        navigation_->setSelected(navigator_);
+
         previewButton_->setSelected(reading_);
         previewButton_->setText(reading_ ? "Write" : "Read");
-        for (ui::View* v : std::vector<ui::View*>{projectTitle_,projectKind_,projectMark_,moduleList_,writingLabel_,writingList_,filter_,newWriting_,up_,down_,moduleButton_,newProject_})
-            v->setVisible(navigator_);
         title_->setVisible(write && hasWriting);
         title_->setReadOnly(reading_);
         body_->setVisible(editing);
@@ -651,6 +958,12 @@ private:
         for (ui::View* v : std::vector<ui::View*>{font_,size_,align_,previewButton_}) v->setEnabled(hasWriting && write);
         for (ui::View* v : std::vector<ui::View*>{path_,browse_,submit_,back_}) v->setVisible(!write);
         for (ui::View* v : std::vector<ui::View*>{search_,replacement_,next_,replace_,endFind_}) v->setVisible(editing && findVisible_);
+        searchPanel_->setRequestedVisible(
+            editing && findVisible_);
+
+        if (!editing)
+            canvas_->setProtectedRect(std::nullopt);
+
         emptyNew_->setVisible(write && !hasWriting);
         section_->setVisible(!write || !hasWriting);
         section_->setText(write ? "No writings here yet" : page_ == Page::Import ? "Import a writing" : "Export Markdown");
@@ -675,27 +988,140 @@ private:
         preferences_.setValue("Workspace/Writing",current_.id);
         preferences_.sync();
     }
-    void updateTitles() {
-        writings_ = projects_.writings(place_.project,place_.module);
-        std::vector<std::string> titles;
-        int selected = 0;
-        for (const Entry& item : writings_) {
-            if (item.id == current_.id) selected = static_cast<int>(titles.size());
-            titles.push_back(displayTitle(item.title));
-        }
-        if (titles.empty()) titles.push_back("Choose a writing");
-        writingChoice_->setItems(std::move(titles));
-        writingChoice_->setCurrentIndex(selected);
-        writingChoice_->setEnabled(!writings_.empty());
+    void updateTitles()
+    {
+        writings_ = projects_.writings(
+            place_.project, place_.module);
+
         filterWritings();
     }
-    void filterWritings() {
-        filtered_.clear();
-        const auto query = base::strings::toAsciiLower(filter_->text());
-        for (const auto& e : writings_)
-            if (base::strings::toAsciiLower(e.title).find(query) != std::string::npos) filtered_.push_back(e);
-        writingList_->setRowCount(filtered_.size()); writingList_->reload();
+
+    void filterWritings()
+    {
+        struct Destination {
+            WritingPlace place;
+            std::string writing;
+        };
+
+        std::vector<Destination> destinations;
+
+        std::vector<std::pair<std::string, bool>>
+            expandedGroups;
+
+        if (treeProject_ == place_.project) {
+            for (auto& [key, group] : treeGroups_) {
+                expandedGroups.emplace_back(
+                    key, group->isExpanded());
+            }
+        }
+
+        treeGroups_.clear();
+        treeProject_ = place_.project;
+
+        auto tree = std::make_unique<NavigationTree>();
+
+        tree->setMargins({0., 0., 22., 0.});
+
+        const auto query =
+            base::strings::toAsciiLower(
+                filter_->text());
+
+        int selected = -1;
+
+        for (const auto& module : modules_) {
+            const bool active =
+                module.key == place_.module;
+
+            bool expanded = active;
+
+            for (const auto& [key, state] :
+                expandedGroups) {
+                if (key == module.key)
+                    expanded = state;
+            }
+
+            if (!query.empty())
+                expanded = true;
+
+            auto* group = tree->addGroup(
+                module.title, expanded);
+
+            treeGroups_.emplace_back(
+                module.key, group);
+
+            // An explicit module destination lets
+            // the user enter an empty module.
+
+            group->addDestination(
+                "Open module", "folder");
+
+            if (active && current_.id.empty())
+                selected = int(destinations.size());
+
+            destinations.push_back({
+                {place_.project, module.key}, ""
+            });
+
+            for (const auto& entry : projects_.writings(
+                place_.project, module.key)) {
+
+                if (base::strings::toAsciiLower(
+                        entry.title).find(query)
+                        == std::string::npos)
+                    continue;
+
+                group->addDestination(
+                    displayTitle(entry.title),
+                    "file");
+
+                if (entry.id == current_.id)
+                    selected = int(destinations.size());
+
+                destinations.push_back({
+                    {place_.project, module.key},
+                    entry.id
+                });
+            }
+        }
+
+        tree->setCurrentIndex(selected);
+
+        tree->onCurrentChanged = [
+            this,
+            destinations = std::move(destinations)
+        ](int index) {
+            if (index < 0 ||
+                size_t(index) >= destinations.size())
+                return;
+
+            const auto destination =
+                destinations[size_t(index)];
+
+            // Rebuilding a navigation tree from its
+            // own activation callback would destroy
+            // the currently executing control.
+
+            ui::Application::instance()->loop().post(
+                [this, destination] {
+                    guard([&] {
+                        if (!flush()) {
+                            reloadSelectorsAfterFailedSave();
+                            return;
+                        }
+
+                        place_ = destination.place;
+
+                        reloadPlace(
+                            destination.writing);
+
+                        page(Page::Write);
+                    });
+                });
+        };
+
+        treeScroll_->setContentView(std::move(tree));
     }
+
     void reloadPlace(std::string wanted) {
         allProjects_ = projects_.list();
         if (allProjects_.empty()) throw std::runtime_error("No writing projects are available.");
@@ -706,16 +1132,16 @@ private:
         for (const Project& p : allProjects_) names.push_back(p.title);
         projectChoice_->setItems(std::move(names));
         projectChoice_->setCurrentIndex(int(project-allProjects_.begin()));
-        projectTitle_->setText(project->title); projectKind_->setText(project->kind);
+        projectKind_->setText(project->kind);
         modules_ = projects_.modules(project->id);
         std::erase_if(modules_, [](const auto& m) { return !m.visible; });
         if (modules_.empty()) throw std::runtime_error("No visible project modules.");
         auto module = std::find_if(modules_.begin(),modules_.end(),[&](auto& m){return m.key == place_.module;});
         if (module == modules_.end()) module = modules_.begin();
         place_.module = module->key;
-        moduleList_->setRowCount(modules_.size()); moduleList_->reload();
+
         location_->setText(module->title); location_->setToolTip(project->title + " / " + module->title);
-        writingLabel_->setText("Writings in " + module->title);
+
         writings_ = projects_.writings(place_.project,place_.module);
         auto item = std::find_if(writings_.begin(),writings_.end(),[&](auto& e){return e.id==wanted;});
         if (item == writings_.end()) item = writings_.begin();
@@ -726,7 +1152,7 @@ private:
         guard([&] {
             if (!flush()) { reloadSelectorsAfterFailedSave(); return; }
             const bool same = place.project == place_.project && place.module == place_.module;
-            place_ = std::move(place); filter_->setText("");
+            filter_->setText(""); place_ = std::move(place);
             reloadPlace(same ? current_.id : ""); page(Page::Write);
         });
     }
@@ -740,8 +1166,7 @@ private:
     void reloadSelectorsAfterFailedSave() {
         for (size_t i = 0; i < allProjects_.size(); ++i)
             if (allProjects_[i].id == place_.project) projectChoice_->setCurrentIndex(int(i));
-        for (size_t i = 0; i < writings_.size(); ++i)
-            if (writings_[i].id == current_.id) writingChoice_->setCurrentIndex(int(i));
+        filterWritings();
     }
     void refresh() { guard([&] { if (flush()) reloadPlace(current_.id); }); }
     void newDraft() {
@@ -828,6 +1253,7 @@ private:
             previousFullscreen_ = window_.states().fullScreen;
             previousNavigator_ = navigator_;
             fullFocus_ = true;
+            navigator_ = false;
             window_.setFullScreen(true);
         } else {
             fullFocus_ = false;
@@ -1036,22 +1462,36 @@ private:
     Draft current_{};
     std::vector<Project> allProjects_;
     std::vector<Module> modules_;
-    std::vector<Entry> writings_, filtered_;
-    double railTop_=0, railWidth_=0;
-    ui::RectF paperRect_, toolbarRect_;
-    std::vector<ui::RectF> toolbarGroups_;
+    std::vector<Entry> writings_;
+
+    WorkspaceSplit* split_ = nullptr;
+    ui::FrostedSurface* sidebar_ = nullptr;
+    ui::WindowControls* windowControls_ = nullptr;
+    ui::HeaderButton* collapse_ = nullptr;
+
+    ui::ScrollView* treeScroll_ = nullptr;
+    std::string treeProject_;
+
+    std::vector<
+        std::pair<std::string, ui::NavigationGroup*>
+    > treeGroups_;
+
+    ui::FloatingCanvas* canvas_ = nullptr;
+    DocumentSurface* document_ = nullptr;
+
+    ui::FloatingPanel* formatting_ = nullptr;
+    ui::FloatingPanel* documentTools_ = nullptr;
+    ui::FloatingPanel* workspaceTools_ = nullptr;
+    ui::FloatingPanel* searchPanel_ = nullptr;
+
     Appearance appearance_;
     base::Settings preferences_;
-    ui::WindowHeader* header_;
-    ui::IconImage* logo_;
-    RecessedGlyph* projectMark_;
-    ui::ComboBox *projectChoice_, *writingChoice_, *font_, *size_, *align_, *style_;
-    ui::Label *brand_, *projectTitle_, *projectKind_, *writingLabel_, *rendered_, *count_, *status_, *location_, *section_;
+    ui::ComboBox *projectChoice_, *font_, *size_, *align_, *style_;
+    ui::Label *projectKind_, *rendered_, *count_, *status_, *location_, *section_;
     ui::ScrollView* preview_;
-    ui::ListView *moduleList_, *writingList_;
     ui::TextField *title_, *search_, *replacement_, *filter_, *path_;
     Manuscript* body_;
-    WorkButton *navigation_, *focus_, *cloudButton_, *appearanceButton_, *newWriting_, *moduleButton_, *newProject_, *up_, *down_;
+    WorkButton *focus_, *cloudButton_, *appearanceButton_, *newWriting_, *moduleButton_, *newProject_, *up_, *down_;
     WorkButton *history_, *undo_, *redo_, *bold_, *italic_, *indent_, *outdent_, *find_, *previewButton_, *next_, *replace_, *endFind_;
     WorkButton *emptyNew_, *browse_, *submit_, *back_, *import_, *export_, *move_, *delete_;
     std::unique_ptr<ui::DialogWindow> movePanel_;
@@ -1085,7 +1525,12 @@ int main(int argc, char** argv)
         window.setTitle(nordwrite::product::name); window.setMinimumSize({620,480}); window.resize({1200,770});
         auto editor = std::make_unique<nordwrite::Editor>(window,library,appliance);
         auto* workspace = editor.get();
-        window.setContentView(std::move(editor)); window.show();
+        window.setContentView(std::move(editor));
+
+        window.overlay()->addChild<
+            nord::ui::WindowPerimeter>();
+
+        window.show();
         if (appliance) window.setFullScreen(true);
         workspace->start(input);
         int result = app.run();

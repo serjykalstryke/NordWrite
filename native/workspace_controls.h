@@ -43,6 +43,7 @@ class WorkButton : public ui::Button {
 public:
     WorkButton(Appearance& appearance, const std::string& label) : ui::Button(label), appearance_(appearance) {
         caption_ = static_cast<ui::Label*>(children().front().get());
+        caption_->setRecessed(true);
         glyph_ = addChild<RecessedGlyph>();
         setGlyph(label);
         ui::View::setName(label);
@@ -101,38 +102,41 @@ protected:
         refreshInk();
     }
     void paint(ui::Painter& p) override {
-        const bool ready = isEnabled();
-        const auto rect = localRect().shrunk(ui::Margins::all(1));
-        auto body = rect;
-        const bool pressed = down_ && ready;
-        if (pressed || selected_) { body.y += 1; body.height = std::max(1.,body.height-1); }
-        const double radius = std::max(4.,std::min(9.,body.height*.29));
-        if (navigation_) {
-            if (selected_) appearance_.drawMaterial(p,body,radius,Material::NavEngaged);
-            else if (isHovered() || pressed) p.fillRoundedRect(body,radius,appearance_.onNavigation().withAlpha(pressed ? .16 : .08));
-            if (selected_) {
-                const auto active = ui::RectF{body.x + 3, body.y+body.height*.31, 2, body.height*.38};
-                p.fillRoundedRect(active,1,appearance_.onNavigation());
-            }
-        } else {
-            const auto type = !ready ? Material::Disabled : pressed ? Material::Pressed :
-                              selected_ ? Material::Engaged : Material::Resin;
-            appearance_.drawMaterial(p,body,radius,type);
-            if (ready && isHovered() && !pressed && !selected_ && !appearance_.reducedTransparency())
-                p.fillRoundedRect(body.shrunk(ui::Margins::all(2)),radius-1,appearance_.rim().withAlpha(.09));
-            if (selected_) {
-                const auto mark = ui::RectF{body.x+5,body.y+body.height*.31,2,body.height*.38};
-                p.fillRoundedRect(mark,1,appearance_.onAccent());
-            }
+        const auto& theme = ui::Theme::current();
+        const auto rect = localRect().shrunk(
+            ui::Margins::all(1.));
+
+        const auto material =
+            !isEnabled() ? Material::Disabled :
+            down_ ? Material::Pressed :
+            selected_ && navigation_ ? Material::NavEngaged :
+            selected_ ? Material::Engaged :
+            isHovered() ? Material::Hovered :
+            Material::Resin;
+
+        ui::paintSoftGlassMaterial(
+            p, rect, 9., material, theme,
+            navigation_
+                ? ui::SoftGlassProfile::Compact
+                : ui::SoftGlassProfile::Automatic);
+
+        if (!iconFile_.empty() &&
+            (iconOnly_ || rect.width > 50)) {
+            auto glint = iconRect_;
+            glint.y += 1.;
+
+            if (!appearance_.reducedTransparency())
+                p.drawSvg(iconFile_, glint, reflection());
+
+            p.drawSvg(iconFile_, iconRect_, ink());
         }
-        refreshInk();
-        if (!iconFile_.empty() && (iconOnly_ || rect.width > 50)) {
-            auto glint = iconRect_; glint.y += 1;
-            if (!appearance_.reducedTransparency()) p.drawSvg(iconFile_,glint,reflection());
-            p.drawSvg(iconFile_,iconRect_,ink());
+
+        if (hasVisibleFocus()) {
+            ui::paintSoftGlassFocus(
+                p, rect, 9., theme);
         }
-        if (hasVisibleFocus()) p.strokeRoundedRect(localRect().shrunk(ui::Margins::all(.5)),radius+1,appearance_.focusRing(),2);
     }
+
     void pointerPress(const ui::PointerEvent& e) override {
         setDown(e.button == ui::MouseButton::Left); ui::Button::pointerPress(e);
     }
@@ -150,10 +154,24 @@ protected:
     void enabledChanged() override { if (!isEnabled()) setDown(false); ui::Button::enabledChanged(); }
 private:
     ui::Color ink() const {
-        if (navigation_) return isEnabled() ? appearance_.onNavigation() : appearance_.navigationMuted();
-        if (!isEnabled()) return appearance_.secondaryInk();
-        return selected_ && !down_ ? appearance_.onAccent() : appearance_.ink();
+        if (!isEnabled())
+            return appearance_.secondaryInk();
+
+        if (down_ && appearance_.reducedTransparency())
+            return appearance_.ink();
+
+        if (navigation_ && selected_ &&
+            appearance_.reducedTransparency())
+            return appearance_.onNavigation();
+
+        if (selected_ || down_)
+            return appearance_.onAccent();
+
+        return appearance_.isDark()
+            ? appearance_.onNavigation()
+            : appearance_.onAccent();
     }
+
     ui::Color reflection() const {
         return appearance_.rim().withAlpha(appearance_.reducedTransparency() ? 0 : selected_ ? .24 : .44);
     }
@@ -202,11 +220,7 @@ protected:
             }
         }
     }
-    void paint(ui::Painter& p) override {
-        const auto r = localRect().shrunk(ui::Margins::all(1));
-        appearance_.drawMaterial(p,r,8,isEnabled() ? isMenuOpen() ? Material::Pressed : Material::Resin : Material::Disabled);
-        if (hasVisibleFocus()) p.strokeRoundedRect(localRect().shrunk(ui::Margins::all(.5)),9,appearance_.focusRing(),2);
-    }
+
 private:
     Appearance& appearance_;
     RecessedGlyph* glyph_{};
@@ -215,7 +229,7 @@ private:
 class WorkField : public ui::TextField {
 public:
     WorkField(Appearance& appearance, std::string text={}) : ui::TextField(std::move(text)), appearance_(appearance) {
-        setFrameVisible(false);
+        setFrameVisible(true);
         setTextMargins(10,10);
     }
     void setSearchIcon() {
@@ -230,11 +244,7 @@ protected:
             glyph_->setTint(appearance_.secondaryInk(),appearance_.rim().withAlpha(.35));
         }
     }
-    void paint(ui::Painter& p) override {
-        appearance_.drawMaterial(p,localRect().shrunk(ui::Margins::all(1)),8,Material::Inset);
-        ui::TextField::paint(p);
-        if (hasVisibleFocus()) p.strokeRoundedRect(localRect().shrunk(ui::Margins::all(.5)),9,appearance_.focusRing(),2);
-    }
+
 private:
     Appearance& appearance_;
     RecessedGlyph* glyph_{};
