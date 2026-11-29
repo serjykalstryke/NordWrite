@@ -5,7 +5,7 @@
 #include <memory>
 #include <string>
 
-namespace cutefish::ui { class Window; }
+namespace nord::ui { class Window; }
 
 namespace nordwrite {
 
@@ -13,7 +13,7 @@ class Appearance;
 
 class ApplianceFiles {
 public:
-    ApplianceFiles(cutefish::ui::Window& parent, Appearance& appearance);
+    ApplianceFiles(nord::ui::Window& parent, Appearance& appearance);
     ~ApplianceFiles();
     using Opened = std::function<void(const std::filesystem::path& name, std::string bytes)>;
     using Saved = std::function<void(const std::filesystem::path& name)>;

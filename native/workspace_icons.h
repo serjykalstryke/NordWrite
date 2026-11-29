@@ -49,7 +49,7 @@ inline std::string workspaceGlyph(std::string_view name) {
         for (const auto& s : symbols) {
             std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="white" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" d=")";
             svg += s.path; svg += R"("/></svg>)";
-            cutefish::ui::Icon::registerGlyph("nord-write-"+std::string(s.name), svg);
+            nord::ui::Icon::registerGlyph("nord-write-"+std::string(s.name), svg);
         }
         return true;
     }();

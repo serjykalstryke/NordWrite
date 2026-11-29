@@ -8,7 +8,7 @@
 #include <ui/window.h>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
+namespace ui = nord::ui;
 
 struct VersionPanel::State {
     ui::Window& window;

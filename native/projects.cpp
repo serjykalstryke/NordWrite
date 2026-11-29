@@ -14,7 +14,7 @@ const std::vector<Module> catalogue{
     {"collections","Collections",false}, {"inspiration","Inspiration",false}, {"sources","Sources",false}
 };
 void validateLabel(const std::string& label) {
-    if (cutefish::base::strings::trimmed(label).empty() || label.size() > 800)
+    if (nord::base::strings::trimmed(label).empty() || label.size() > 800)
         throw std::runtime_error("Use a name between 1 and 200 characters.");
 }
 }
@@ -87,7 +87,7 @@ Project Projects::create(const std::string& title, const std::string& kind, cons
     auto types = kinds();
     if (std::find(types.begin(), types.end(), kind) == types.end()) throw std::runtime_error("Unknown project type.");
     Transaction tx(db_);
-    Project project{cutefish::base::Uuid::generate().toString(), std::string(cutefish::base::strings::trimmed(title)), kind};
+    Project project{nord::base::Uuid::generate().toString(), std::string(nord::base::strings::trimmed(title)), kind};
     Statement q(db_, "INSERT INTO projects VALUES(?,?,?)");
     q.bind(1,project.id); q.bind(2,project.title); q.bind(3,project.kind); q.next();
     writeModules(project.id, modules);

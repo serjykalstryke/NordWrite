@@ -10,7 +10,7 @@
 #include <algorithm>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
+namespace ui = nord::ui;
 
 struct ProjectPanel::State {
     ui::Window& window;

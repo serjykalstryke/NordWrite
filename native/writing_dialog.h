@@ -8,12 +8,12 @@ namespace nordwrite {
 
 // Each sheet provides its own labeled dismissal action. Keep the toolkit's
 // transient/modal behavior without duplicating the desktop window controls.
-class WritingDialog : public cutefish::ui::DialogWindow {
+class WritingDialog : public nord::ui::DialogWindow {
 public:
-    WritingDialog(cutefish::ui::Window* parent, std::string title, double width)
+    WritingDialog(nord::ui::Window* parent, std::string title, double width)
         : DialogWindow(parent, std::move(title), width) {
         setCloseVisible(false);
-        window()->addShortcut(cutefish::ui::NoModifier, cutefish::ui::key::Escape,
+        window()->addShortcut(nord::ui::NoModifier, nord::ui::key::Escape,
                               [this] { close(); });
     }
 };

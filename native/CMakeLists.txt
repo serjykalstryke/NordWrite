@@ -17,7 +17,7 @@ configure_file(
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-find_package(CutefishToolkit CONFIG REQUIRED)
+find_package(NordToolkit CONFIG REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -41,11 +41,11 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/projects.sql" PROJECT_SCHEMA)
 configure_file(schema.h.in schema.h @ONLY)
 
 add_library(nord-write-library STATIC library.cpp projects.cpp)
-target_link_libraries(nord-write-library PUBLIC SQLite::SQLite3 Cutefish::ToolkitBase)
+target_link_libraries(nord-write-library PUBLIC SQLite::SQLite3 Nord::ToolkitBase)
 target_include_directories(nord-write-library PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_library(nord-write-appearance STATIC appearance.cpp)
-target_link_libraries(nord-write-appearance PUBLIC Cutefish::Toolkit)
+target_link_libraries(nord-write-appearance PUBLIC Nord::Toolkit)
 add_executable(nord-write-editor editor.cpp cloud_panel.cpp projectpanel.cpp versions.cpp appliance_files.cpp)
 add_dependencies(nord-write-editor nord-window-symbols)
 

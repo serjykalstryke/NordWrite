@@ -35,9 +35,9 @@
 #include <vector>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
+namespace ui = nord::ui;
 namespace fs = std::filesystem;
-namespace base = cutefish::base;
+namespace base = nord::base;
 namespace appliance_io {
 
 struct FD {

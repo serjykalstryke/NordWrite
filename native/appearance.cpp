@@ -22,8 +22,8 @@
 #include <filesystem>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
-namespace base = cutefish::base;
+namespace ui = nord::ui;
+namespace base = nord::base;
 using ui::Color;
 
 namespace {

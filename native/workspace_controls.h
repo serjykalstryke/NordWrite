@@ -11,7 +11,7 @@
 #include <optional>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
+namespace ui = nord::ui;
 
 // Both icon layers use the same native mask, rasterized by the toolkit at output scale.
 class RecessedGlyph : public ui::View {

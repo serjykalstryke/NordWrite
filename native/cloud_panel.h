@@ -5,14 +5,14 @@
 #include <memory>
 #include <string>
 
-namespace cutefish::ui { class Window; }
+namespace nord::ui { class Window; }
 
 namespace nordwrite {
 class Appearance;
 
 class CloudPanel {
 public:
-    CloudPanel(cutefish::ui::Window& parent, Appearance&, std::filesystem::path database,
+    CloudPanel(nord::ui::Window& parent, Appearance&, std::filesystem::path database,
                std::function<bool()> flush, std::function<std::string()> currentDraftId,
                std::function<void()> refresh);
     ~CloudPanel();

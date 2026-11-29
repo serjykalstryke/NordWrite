@@ -71,7 +71,7 @@ Draft Library::load(const std::string& id) {
 }
 
 Draft Library::create(const std::string& title, const std::string& body) {
-    Draft draft{cutefish::base::Uuid::generate().toString(), title, body, 1, false};
+    Draft draft{nord::base::Uuid::generate().toString(), title, body, 1, false};
     if (draft.title.empty()) draft.title = "Untitled";
     Statement insert(db_.get(), "INSERT INTO drafts(id,title,body) VALUES(?,?,?)");
     insert.bind(1, draft.id);
@@ -108,7 +108,7 @@ Draft Library::recover(const Draft& original, const std::string& title, const st
         Statement link(db_.get(), R"SQL(INSERT INTO cloud_links(draft_id,origin,account_id,remote_id)
             SELECT ?,origin,account_id,? FROM cloud_links WHERE draft_id=?)SQL");
         link.bind(1, copy.id);
-        link.bind(2, cutefish::base::Uuid::generate().toString());
+        link.bind(2, nord::base::Uuid::generate().toString());
         link.bind(3, original.id);
         link.next();
         copy.shared = true;

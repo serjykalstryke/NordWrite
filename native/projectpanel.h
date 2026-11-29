@@ -3,13 +3,13 @@
 #include <functional>
 #include <memory>
 
-namespace cutefish::ui { class Window; }
+namespace nord::ui { class Window; }
 
 namespace nordwrite {
 class Appearance;
 class ProjectPanel {
 public:
-    ProjectPanel(cutefish::ui::Window&, Appearance&, Projects&, std::function<bool()> flush,
+    ProjectPanel(nord::ui::Window&, Appearance&, Projects&, std::function<bool()> flush,
                  std::function<void(const WritingPlace&)> select);
     ~ProjectPanel();
     void showNew();

@@ -44,8 +44,8 @@
 #include <string>
 
 namespace nordwrite {
-namespace ui = cutefish::ui;
-namespace base = cutefish::base;
+namespace ui = nord::ui;
+namespace base = nord::base;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
@@ -1078,10 +1078,10 @@ int main(int argc, char** argv)
     }
     if (appliance && !input.empty()) { std::cerr << "Use Import inside the appliance.\n"; return 2; }
     try {
-        cutefish::ui::Application app(argc,argv);
+        nord::ui::Application app(argc,argv);
         app.setApplicationId("org.nordos.write");
         nordwrite::Library library;
-        cutefish::ui::Window window;
+        nord::ui::Window window;
         window.setTitle(nordwrite::product::name); window.setMinimumSize({620,480}); window.resize({1200,770});
         auto editor = std::make_unique<nordwrite::Editor>(window,library,appliance);
         auto* workspace = editor.get();
