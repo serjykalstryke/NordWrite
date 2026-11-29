@@ -43,7 +43,34 @@ int main() {
             auto modules = Projects::preset("Poetry");
             check(find(modules,"writings").title=="Poems" && !find(modules,"characters").visible, "poetry defaults");
             find(modules,"characters").visible = true;
-            project = projects.create("Snow lines","Poetry",modules).id;
+            check(projects.list().front().appearance.accent
+                == "system", "legacy project accent");
+
+            check(projects.list().front().appearance.icon.empty(),
+                "legacy project icon");
+
+            auto created = projects.create(
+                "Snow lines", "Poetry", modules,
+                {"list", "arctic"});
+
+            project = created.id;
+
+            check(created.appearance.accent == "arctic",
+                "creation accent");
+
+            projects.setAppearance(
+                project, {"folder", "tundra"});
+
+            bool invalidAccent = false;
+
+            try {
+                projects.setAppearance(
+                    project, {"folder", "unknown"});
+            } catch (const std::exception&) {
+                invalidAccent = true;
+            }
+
+            check(invalidAccent, "invalid accent accepted");
             check(Projects::preset("Novel").at(0).title=="Manuscript", "novel defaults");
             character = projects.createWriting(project,"characters","Mara","A character record").id;
             first = projects.createWriting(project,"writings","One",poem).id;
@@ -59,6 +86,21 @@ int main() {
             Library library;
             Projects projects(library);
             auto modules = projects.modules(project);
+            const auto savedProjects = projects.list();
+
+            const auto saved = std::find_if(
+                savedProjects.begin(), savedProjects.end(),
+                [&](const auto& p) { return p.id == project; });
+
+            check(saved != savedProjects.end(),
+                "personalized project missing");
+
+            check(saved->appearance.icon == "folder",
+                "project icon not persisted");
+
+            check(saved->appearance.accent == "tundra",
+                "project accent not persisted");
+
             auto& people = find(modules,"characters");
             check(people.title=="People" && !people.visible,"hidden or renamed module not persisted");
             people.visible = true;

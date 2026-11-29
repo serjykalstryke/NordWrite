@@ -1,6 +1,12 @@
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_appearance (
+    project TEXT PRIMARY KEY NOT NULL
+        REFERENCES projects(id) ON DELETE CASCADE,
+    icon TEXT NOT NULL DEFAULT '',
+    accent TEXT NOT NULL DEFAULT 'system'
+);
 CREATE TABLE IF NOT EXISTS project_modules (
     project TEXT NOT NULL REFERENCES projects(id),
     key TEXT NOT NULL, title TEXT NOT NULL, visible INTEGER NOT NULL, position INTEGER NOT NULL,

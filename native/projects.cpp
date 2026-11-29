@@ -51,9 +51,19 @@ Projects::Projects(Library& library) : library_(library), db_(library.db_.get())
 }
 
 std::vector<Project> Projects::list() const {
-    Statement q(db_, "SELECT id,title,kind FROM projects ORDER BY id <> 'inbox',title COLLATE NOCASE,id");
+    Statement q(db_, R"SQL(
+        SELECT p.id,p.title,p.kind,
+               coalesce(a.icon,''),
+               coalesce(a.accent,'system')
+        FROM projects p
+        LEFT JOIN project_appearance a ON a.project=p.id
+        ORDER BY p.id <> 'inbox',p.title COLLATE NOCASE,p.id
+    )SQL");
     std::vector<Project> result;
-    while (q.next()) result.push_back({q.text(0),q.text(1),q.text(2)});
+    while (q.next()) result.push_back({
+        q.text(0), q.text(1), q.text(2),
+        {q.text(3), q.text(4)}
+    });
     return result;
 }
 
@@ -82,7 +92,12 @@ void Projects::writeModules(const std::string& project, const std::vector<Module
     }
 }
 
-Project Projects::create(const std::string& title, const std::string& kind, const std::vector<Module>& modules) {
+Project Projects::create(
+    const std::string& title,
+    const std::string& kind,
+    const std::vector<Module>& modules,
+    const ProjectAppearance& appearance)
+{
     validateLabel(title);
     auto types = kinds();
     if (std::find(types.begin(), types.end(), kind) == types.end()) throw std::runtime_error("Unknown project type.");
@@ -91,8 +106,75 @@ Project Projects::create(const std::string& title, const std::string& kind, cons
     Statement q(db_, "INSERT INTO projects VALUES(?,?,?)");
     q.bind(1,project.id); q.bind(2,project.title); q.bind(3,project.kind); q.next();
     writeModules(project.id, modules);
+    writeAppearance(project.id, appearance);
+    project.appearance = appearance;
     tx.commit();
     return project;
+}
+
+void Projects::writeAppearance(
+    const std::string& project,
+    const ProjectAppearance& appearance)
+{
+    static const std::set<std::string> accents{
+        "system", "boreal", "arctic", "tundra"
+    };
+
+    if (!accents.contains(appearance.accent))
+        throw std::runtime_error("Unknown project accent.");
+
+    if (appearance.icon.size() > 80 ||
+        appearance.icon.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyz"
+            "0123456789-") != std::string::npos)
+        throw std::runtime_error("Invalid project icon.");
+
+    Statement q(db_, R"SQL(
+        INSERT INTO project_appearance(project,icon,accent)
+        VALUES(?,?,?)
+        ON CONFLICT(project) DO UPDATE SET
+            icon=excluded.icon,
+            accent=excluded.accent
+    )SQL");
+
+    q.bind(1, project);
+    q.bind(2, appearance.icon);
+    q.bind(3, appearance.accent);
+    q.next();
+}
+
+void Projects::setAppearance(
+    const std::string& project,
+    const ProjectAppearance& appearance)
+{
+    Transaction tx(db_);
+    writeAppearance(project, appearance);
+    tx.commit();
+}
+
+void Projects::update(
+    const std::string& project,
+    const std::string& title,
+    const std::vector<Module>& modules,
+    const ProjectAppearance& appearance)
+{
+    validateLabel(title);
+
+    Transaction tx(db_);
+
+    Statement q(db_,
+        "UPDATE projects SET title=? WHERE id=?");
+
+    q.bind(1, std::string(
+        nord::base::strings::trimmed(title)));
+
+    q.bind(2, project);
+    q.next();
+
+    writeModules(project, modules);
+    writeAppearance(project, appearance);
+
+    tx.commit();
 }
 
 void Projects::configure(const std::string& project, const std::vector<Module>& modules) {

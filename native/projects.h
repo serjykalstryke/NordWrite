@@ -3,7 +3,17 @@
 
 namespace nordwrite {
 
-struct Project { std::string id, title, kind; };
+struct ProjectAppearance {
+    std::string icon;
+    std::string accent = "system";
+
+    bool operator==(const ProjectAppearance&) const = default;
+};
+
+struct Project {
+    std::string id, title, kind;
+    ProjectAppearance appearance{};
+};
 struct Module { std::string key, title; bool visible; };
 struct WritingPlace { std::string project, module; };
 struct ViewStyle { std::string font = "Liberation Serif"; int size = 22; int alignment = 0; };
@@ -15,7 +25,18 @@ public:
     std::vector<Module> modules(const std::string& project) const;
     static std::vector<std::string> kinds();
     static std::vector<Module> preset(const std::string& kind);
-    Project create(const std::string& title, const std::string& kind, const std::vector<Module>& modules);
+    Project create(const std::string& title,
+                   const std::string& kind,
+                   const std::vector<Module>& modules,
+                   const ProjectAppearance& appearance = {});
+
+    void update(const std::string& project,
+                const std::string& title,
+                const std::vector<Module>& modules,
+                const ProjectAppearance& appearance);
+
+    void setAppearance(const std::string& project,
+                       const ProjectAppearance& appearance);
     void configure(const std::string& project, const std::vector<Module>& modules);
 
     std::vector<Entry> writings(const std::string& project, const std::string& module) const;
@@ -27,6 +48,9 @@ public:
     ViewStyle viewStyle(const std::string& draft) const;
     void setViewStyle(const std::string& draft, const ViewStyle& style);
 private:
+    void writeAppearance(const std::string& project,
+                         const ProjectAppearance& appearance);
+
     void writeModules(const std::string& project, const std::vector<Module>& modules);
     void place(const std::string& draft, const std::string& project, const std::string& module);
     Library& library_;

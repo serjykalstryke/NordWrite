@@ -1,3 +1,4 @@
+#include "project_visuals.h"
 // SPDX-License-Identifier: BSD-3-Clause
 #include "library.h"
 #include "product_profile.h"
@@ -43,6 +44,7 @@
 #include "ui/window_header.h"
 
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cwctype>
 #include <filesystem>
@@ -345,17 +347,11 @@ public:
                  [this] { return current_.id; }, [this] { refresh(); })
     {
         navigator_ = preferences_.boolValue("Workspace/Navigator", true);
-        projectChoice_ = combo({}, "Current project", [this](int n) {
-            if (n < 0 || static_cast<size_t>(n) >= allProjects_.size()) return;
-            const auto id = allProjects_[n].id;
-            switchPlace({id, ""});
-        });
         focus_ = button("Focus Mode", [this] { toggleFocus(); });
         cloudButton_ = button("Nord Cloud", [this] { if (flush()) cloud_.show(); });
         appearanceButton_ = button("Appearance", [this] { appearance_.show(); });
 
-        projectKind_ = label("", 12);
-        moduleButton_ = button("Add / edit modules", [this] { if (flush()) projectPanel_.showModules(place_.project); });
+        moduleButton_ = button("Project settings", [this] { if (flush()) projectPanel_.showModules(place_.project); });
         newProject_ = button("New project", [this] { if (flush()) projectPanel_.showNew(); });
         auto* filter = addChild<WorkField>(appearance_);
         filter->setSearchIcon();
@@ -578,8 +574,9 @@ private:
             .fillWidth = true
         };
 
-        adopt(sidebar_, projectChoice_, fill);
-        adopt(sidebar_, projectKind_, fill);
+        projectsHeading_ = label("Projects", 12, 600);
+        adopt(sidebar_, projectsHeading_, fill);
+
         adopt(sidebar_, filter_, fill);
 
         treeScroll_ =
@@ -614,6 +611,28 @@ private:
 
         adopt(sidebar_, moduleButton_, fill);
         adopt(sidebar_, newProject_, fill);
+
+        // Switch between application-managed project spaces.
+        projectSelector_ =
+            sidebar_->addChild<ui::SidebarSpaceSelector>();
+
+        projectSelector_->onSpaceActivated =
+            [this](const std::string& id) {
+                ui::Application::instance()->loop().post(
+                    [this, id] {
+                        switchPlace({id, ""});
+                    });
+            };
+
+        // Persistent application settings footer.
+        auto* footer = sidebar_->addChild<ui::Column>();
+        footer->setMargins({0., 8., 0., 0.});
+        footer->setSpacing(4.);
+        footer->setLayoutHints(fill);
+
+        settingsHeading_ = label("Settings", 12, 600);
+        adopt(footer, settingsHeading_, fill);
+        adopt(footer, appearanceButton_, fill);
 
         // The document fills the content pane.
 
@@ -740,7 +759,6 @@ private:
             workspaceTools_->expandedContent();
 
         adopt(workspace, cloudButton_, fill);
-        adopt(workspace, appearanceButton_, fill);
         adopt(workspace, focus_, fill);
 
         workspaceTools_->setCollapsed(true);
@@ -859,7 +877,10 @@ private:
         body_->setTextColor(appearance_.paperInk());
         rendered_->setColor(appearance_.paperInk());
 
-        projectKind_->setColor(
+        projectsHeading_->setColor(
+            appearance_.navigationMuted());
+
+        settingsHeading_->setColor(
             appearance_.navigationMuted());
 
         location_->setColor(
@@ -1005,83 +1026,104 @@ private:
 
         std::vector<Destination> destinations;
 
-        std::vector<std::pair<std::string, bool>>
-            expandedGroups;
-
-        if (treeProject_ == place_.project) {
-            for (auto& [key, group] : treeGroups_) {
-                expandedGroups.emplace_back(
-                    key, group->isExpanded());
-            }
+        if (!treeFiltering_) {
+            for (const auto& [key, group] : treeGroups_)
+                treeExpansion_[key] = group->isExpanded();
         }
 
-        treeGroups_.clear();
-        treeProject_ = place_.project;
+        const auto query =
+            base::strings::toAsciiLower(filter_->text());
+
+        const bool filtering = !query.empty();
 
         auto tree = std::make_unique<NavigationTree>();
 
+        const auto active = std::find_if(
+            allProjects_.begin(), allProjects_.end(),
+            [this](const auto& item) {
+                return item.id == place_.project;
+            });
+
+        if (active != allProjects_.end())
+            tree->setNavigationPalette(
+                projectPalette(active->appearance.accent));
         tree->setMargins({0., 0., 22., 0.});
 
-        const auto query =
-            base::strings::toAsciiLower(
-                filter_->text());
+        decltype(treeGroups_) newGroups;
 
         int selected = -1;
 
         for (const auto& module : modules_) {
-            const bool active =
+            const bool activeModule =
                 module.key == place_.module;
 
-            bool expanded = active;
+            const NavigationKey moduleKey{
+                place_.project, module.key
+            };
 
-            for (const auto& [key, state] :
-                expandedGroups) {
-                if (key == module.key)
-                    expanded = state;
+            auto entries = projects_.writings(
+                place_.project, module.key);
+
+            if (filtering) {
+                std::erase_if(entries, [&](const auto& entry) {
+                    return base::strings::toAsciiLower(
+                        entry.title).find(query)
+                        == std::string::npos;
+                });
+
+                if (entries.empty())
+                    continue;
             }
 
-            if (!query.empty())
-                expanded = true;
+            // Empty modules remain directly selectable.
+            if (entries.empty()) {
+                tree->addDestination(module.title, "folder");
+
+                if (activeModule && current_.id.empty())
+                    selected = int(destinations.size());
+
+                destinations.push_back({
+                    {place_.project, module.key}, ""
+                });
+
+                continue;
+            }
+
+            const auto previous =
+                treeExpansion_.find(moduleKey);
+
+            const bool expanded = filtering ||
+                (previous == treeExpansion_.end()
+                    ? activeModule : previous->second);
 
             auto* group = tree->addGroup(
                 module.title, expanded);
 
-            treeGroups_.emplace_back(
-                module.key, group);
+            newGroups.emplace_back(moduleKey, group);
 
-            // An explicit module destination lets
-            // the user enter an empty module.
-
-            group->addDestination(
-                "Open module", "folder");
-
-            if (active && current_.id.empty())
-                selected = int(destinations.size());
-
-            destinations.push_back({
-                {place_.project, module.key}, ""
-            });
-
-            for (const auto& entry : projects_.writings(
-                place_.project, module.key)) {
-
-                if (base::strings::toAsciiLower(
-                        entry.title).find(query)
-                        == std::string::npos)
-                    continue;
-
+            for (const auto& entry : entries) {
                 group->addDestination(
-                    displayTitle(entry.title),
-                    "file");
+                    displayTitle(entry.title), "file");
 
                 if (entry.id == current_.id)
                     selected = int(destinations.size());
 
                 destinations.push_back({
-                    {place_.project, module.key},
-                    entry.id
+                    {place_.project, module.key}, entry.id
                 });
             }
+        }
+
+        if (filtering && destinations.empty()) {
+            auto* empty = tree->addChild<ui::Label>(
+                "No matching writings");
+
+            empty->setColor(
+                appearance_.navigationMuted());
+
+            empty->setLayoutHints({
+                .fillWidth = true
+            });
         }
 
         tree->setCurrentIndex(selected);
@@ -1120,6 +1162,8 @@ private:
         };
 
         treeScroll_->setContentView(std::move(tree));
+        treeGroups_ = std::move(newGroups);
+        treeFiltering_ = filtering;
     }
 
     void reloadPlace(std::string wanted) {
@@ -1128,11 +1172,9 @@ private:
         auto project = std::find_if(allProjects_.begin(),allProjects_.end(),[&](auto& p){return p.id == place_.project;});
         if (project == allProjects_.end()) project = allProjects_.begin();
         place_.project = project->id;
-        std::vector<std::string> names;
-        for (const Project& p : allProjects_) names.push_back(p.title);
-        projectChoice_->setItems(std::move(names));
-        projectChoice_->setCurrentIndex(int(project-allProjects_.begin()));
-        projectKind_->setText(project->kind);
+
+        sidebar_->setPaletteOverride(
+            projectPalette(project->appearance.accent));
         modules_ = projects_.modules(project->id);
         std::erase_if(modules_, [](const auto& m) { return !m.visible; });
         if (modules_.empty()) throw std::runtime_error("No visible project modules.");
@@ -1147,6 +1189,25 @@ private:
         if (item == writings_.end()) item = writings_.begin();
         display(item == writings_.end() ? Draft{} : library_.load(item->id));
         updateTitles(); syncControls(); remember();
+
+        // Reflect the successfully loaded project.
+        projectsHeading_->setText(project->title);
+        projectsHeading_->setToolTip(
+            project->title + " / " + project->kind);
+
+        std::vector<ui::SidebarSpaceSelector::Space> spaces;
+
+        for (const auto& item : allProjects_) {
+            spaces.push_back({
+                item.id,
+                item.title,
+                projectIcon(item.kind, item.appearance),
+                projectPalette(item.appearance.accent)
+            });
+        }
+
+        projectSelector_->setSpaces(std::move(spaces));
+        projectSelector_->setCurrentSpace(place_.project);
     }
     void switchPlace(WritingPlace place) {
         guard([&] {
@@ -1164,8 +1225,6 @@ private:
         });
     }
     void reloadSelectorsAfterFailedSave() {
-        for (size_t i = 0; i < allProjects_.size(); ++i)
-            if (allProjects_[i].id == place_.project) projectChoice_->setCurrentIndex(int(i));
         filterWritings();
     }
     void refresh() { guard([&] { if (flush()) reloadPlace(current_.id); }); }
@@ -1469,11 +1528,21 @@ private:
     ui::WindowControls* windowControls_ = nullptr;
     ui::HeaderButton* collapse_ = nullptr;
 
+    ui::SidebarSpaceSelector* projectSelector_ = nullptr;
+
+    ui::Label* projectsHeading_ = nullptr;
+    ui::Label* settingsHeading_ = nullptr;
+
     ui::ScrollView* treeScroll_ = nullptr;
-    std::string treeProject_;
+    using NavigationKey =
+        std::pair<std::string, std::string>;
+
+    bool treeFiltering_ = false;
+
+    std::map<NavigationKey, bool> treeExpansion_;
 
     std::vector<
-        std::pair<std::string, ui::NavigationGroup*>
+        std::pair<NavigationKey, ui::NavigationGroup*>
     > treeGroups_;
 
     ui::FloatingCanvas* canvas_ = nullptr;
@@ -1486,8 +1555,8 @@ private:
 
     Appearance appearance_;
     base::Settings preferences_;
-    ui::ComboBox *projectChoice_, *font_, *size_, *align_, *style_;
-    ui::Label *projectKind_, *rendered_, *count_, *status_, *location_, *section_;
+    ui::ComboBox *font_, *size_, *align_, *style_;
+    ui::Label *rendered_, *count_, *status_, *location_, *section_;
     ui::ScrollView* preview_;
     ui::TextField *title_, *search_, *replacement_, *filter_, *path_;
     Manuscript* body_;
