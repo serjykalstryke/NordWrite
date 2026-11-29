@@ -75,10 +75,16 @@ copy_tree(base / app_relative / "Resources", payload / app_relative / "Resources
 copied(base / "system/platform/linux/nord-write-host.py", payload / "legacy-host.py")
 copied(base / "system/platform/linux/nord-write-legacy", service / "usr/bin/nord-write-legacy")
 
-sdk_package = work / "inputs/Cutefish-Toolkit-amd64.deb"
+sdk_package = work / "inputs/Nord-Toolkit-amd64.deb"
 sdk = staging / "toolkit"
 subprocess.run(["dpkg-deb", "-x", sdk_package, sdk], check=True)
-libraries = sdk / "usr/lib/x86_64-linux-gnu"
+configs = list(sdk.rglob("NordToolkitConfig.cmake"))
+
+if len(configs) != 1:
+    raise SystemExit("Expected exactly one Nord Toolkit CMake configuration.")
+
+toolkit_config = configs[0].parent
+libraries = toolkit_config.parent.parent
 sdk_depends = subprocess.check_output(["dpkg-deb", "-f", sdk_package, "Depends"], text=True).strip()
 app = package("nord-write", f"python3, ca-certificates, libsqlite3-0, fonts-liberation, fonts-dejavu-core, xdg-desktop-portal, "
               f"xdg-desktop-portal-gtk | xdg-desktop-portal-backend, {sdk_depends}",
@@ -89,7 +95,7 @@ subprocess.run(["cmake", "-S", base / "native", "-B", build,
                 f"-DNORD_WRITE_PRODUCT_NAME={profile['product_name']}",
                 "-DNORD_WRITE_APPLIANCE_DEFAULT=" +
                 ("ON" if profile["appliance_mode"] else "OFF"),
-                f"-DCutefishToolkit_DIR={libraries}/cmake/CutefishToolkit",
+                f"-DNordToolkit_DIR={toolkit_config}",
                 "-DCMAKE_INSTALL_RPATH=$ORIGIN/toolkit",
                 "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined"], check=True)
 subprocess.run(["cmake", "--build", build, "--parallel", "3"], check=True)
@@ -97,10 +103,10 @@ subprocess.run(["cmake", "--install", build, "--strip"],
                env={**os.environ, "DESTDIR": str(app)}, check=True)
 private = app / "usr/lib/nord-write/toolkit"
 private.mkdir(parents=True)
-for library in ("libcutefish-toolkit.so.1", "libcutefish-toolkit-base.so.1"):
+for library in ("libnord-toolkit.so.1", "libnord-toolkit-base.so.1"):
     copied(libraries / library, private / library)
-copied(sdk / "usr/share/doc/cutefish-toolkit/copyright",
-       app / "usr/share/doc/nord-write/copyright-cutefish-toolkit")
+copied(sdk / "usr/share/doc/nord-toolkit-sdk/copyright",
+       app / "usr/share/doc/nord-write/copyright-nord-toolkit")
 copied(base / "docs/SOFTGLASS.md", app / "usr/share/doc/nord-write/softglass.md")
 bundle = app / "Applications/Nord Write.app/Contents"
 for relative in ("Info.plist", "MacOS/launch", "Resources/icon.svg"):
